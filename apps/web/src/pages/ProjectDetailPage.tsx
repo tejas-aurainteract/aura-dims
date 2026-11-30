@@ -44,6 +44,7 @@ import { DesignsView } from '@/components/Content/DesignsView';
 import { PlaylistsView } from '@/components/Playlists/PlaylistsView';
 import { SchedulesListView } from '@/components/Schedules/SchedulesListView';
 import { CreateContentChoiceModal } from '@/components/Content/CreateContentChoiceModal';
+import { ConfirmationModal, type ConfirmationVariant } from '@/components/Common/ConfirmationModal';
 
 type ActiveTab = 'assets' | 'designs' | 'playlists' | 'schedules' | 'members';
 
@@ -83,6 +84,24 @@ export const ProjectDetailPage: React.FC = () => {
   const [selectedProjectRole, setSelectedProjectRole] = useState<ProjectMemberRole>('member');
   const [memberActionLoading, setMemberActionLoading] = useState(false);
   const [memberActionError, setMemberActionError] = useState<string | null>(null);
+
+  // Reusable Confirmation & Alert Modal State
+  const [confirmModal, setConfirmModal] = useState<{
+    isOpen: boolean;
+    title: string;
+    message: React.ReactNode;
+    confirmLabel?: string;
+    cancelLabel?: string;
+    variant?: ConfirmationVariant;
+    isAlertOnly?: boolean;
+    isLoading?: boolean;
+    onConfirm: () => void | Promise<void>;
+  }>({
+    isOpen: false,
+    title: '',
+    message: '',
+    onConfirm: () => {},
+  });
 
   const isAdmin = userProfile?.role === 'admin';
   const isDeptHead = userProfile?.role === 'department_head' && userProfile?.departmentId === project?.departmentId;
@@ -274,34 +293,56 @@ export const ProjectDetailPage: React.FC = () => {
       setMembers(memRes.members || []);
     } catch (err: any) {
       const msg = getApiErrorMessage(err, 'Failed to update member role.');
-      alert(msg);
+      setConfirmModal({
+        isOpen: true,
+        title: 'Role Update Failed',
+        isAlertOnly: true,
+        variant: 'danger',
+        confirmLabel: 'Close',
+        message: msg,
+        onConfirm: () => setConfirmModal((prev) => ({ ...prev, isOpen: false })),
+      });
     } finally {
       setMemberActionLoading(false);
     }
   };
 
   // Remove Member
-  const handleRemoveMember = async (targetUid: string, displayName?: string) => {
+  const handleRemoveMember = (targetUid: string, displayName?: string) => {
     if (!project) return;
-    const confirmRemove = window.confirm(
-      `Remove ${displayName || 'this member'} from ${project.name}?`
-    );
-    if (!confirmRemove) return;
-
-    setMemberActionLoading(true);
-    setMemberActionError(null);
-    try {
-      await api.removeProjectMember({
-        projectId: project.id,
-        targetUid,
-      });
-      const memRes = await api.listProjectMembers({ projectId: project.id });
-      setMembers(memRes.members || []);
-    } catch (err: any) {
-      alert(getApiErrorMessage(err, 'Failed to remove member.'));
-    } finally {
-      setMemberActionLoading(false);
-    }
+    setConfirmModal({
+      isOpen: true,
+      title: 'Remove Project Member',
+      variant: 'danger',
+      confirmLabel: 'Remove Member',
+      message: `Are you sure you want to remove ${displayName || 'this member'} from "${project.name}"? They will lose access to compositions and assets in this project.`,
+      onConfirm: async () => {
+        setMemberActionLoading(true);
+        setMemberActionError(null);
+        try {
+          setConfirmModal((prev) => ({ ...prev, isLoading: true }));
+          await api.removeProjectMember({
+            projectId: project.id,
+            targetUid,
+          });
+          const memRes = await api.listProjectMembers({ projectId: project.id });
+          setMembers(memRes.members || []);
+          setConfirmModal((prev) => ({ ...prev, isOpen: false, isLoading: false }));
+        } catch (err: any) {
+          setConfirmModal({
+            isOpen: true,
+            title: 'Remove Failed',
+            isAlertOnly: true,
+            variant: 'danger',
+            confirmLabel: 'Close',
+            message: getApiErrorMessage(err, 'Failed to remove member.'),
+            onConfirm: () => setConfirmModal((prev) => ({ ...prev, isOpen: false })),
+          });
+        } finally {
+          setMemberActionLoading(false);
+        }
+      },
+    });
   };
 
   // Eligible users to add (active users in department not yet in project)
@@ -884,6 +925,19 @@ export const ProjectDetailPage: React.FC = () => {
         onSelectTemplatesTab={() => {
           setIsCreateContentOpen(false);
         }}
+      />
+      {/* Reusable Confirmation and Alert Modal */}
+      <ConfirmationModal
+        isOpen={confirmModal.isOpen}
+        title={confirmModal.title}
+        message={confirmModal.message}
+        confirmLabel={confirmModal.confirmLabel}
+        cancelLabel={confirmModal.cancelLabel}
+        variant={confirmModal.variant}
+        isAlertOnly={confirmModal.isAlertOnly}
+        isLoading={confirmModal.isLoading}
+        onConfirm={confirmModal.onConfirm}
+        onClose={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
       />
     </div>
   );

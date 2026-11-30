@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { api, getApiErrorMessage } from '@/lib/api';
+import { ConfirmationModal } from '@/components/Common/ConfirmationModal';
 import {
   MEDIA_CONSTRAINTS,
   type MediaAsset,
@@ -68,6 +69,7 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
   // Mutation states
   const [isSaving, setIsSaving] = useState(false);
   const [isArchiving, setIsArchiving] = useState(false);
+  const [isConfirmArchiveOpen, setIsConfirmArchiveOpen] = useState(false);
   const [copiedChecksum, setCopiedChecksum] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -209,16 +211,16 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
     }
   };
 
-  const handleToggleArchive = async () => {
+  const handleToggleArchive = () => {
+    setIsConfirmArchiveOpen(true);
+  };
+
+  const executeToggleArchive = async () => {
+    if (!asset) return;
     const isCurrentlyArchived = asset.status === 'archived';
-    const actionName = isCurrentlyArchived ? 'restore' : 'archive';
-
-    if (!confirm(`Are you sure you want to ${actionName} this media asset?`)) {
-      return;
-    }
-
     setIsArchiving(true);
     setStatusMessage(null);
+    setIsConfirmArchiveOpen(false);
 
     try {
       const res = await api.setMediaArchivedStatus({
@@ -742,6 +744,23 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
           </div>
         </div>
       </div>
+      {/* Archive / Restore Confirmation Modal */}
+      {asset && (
+        <ConfirmationModal
+          isOpen={isConfirmArchiveOpen}
+          title={asset.status === 'archived' ? 'Restore Media Asset' : 'Archive Media Asset'}
+          variant={asset.status === 'archived' ? 'info' : 'warning'}
+          confirmLabel={asset.status === 'archived' ? 'Restore Asset' : 'Archive Asset'}
+          message={
+            asset.status === 'archived'
+              ? `Are you sure you want to restore "${asset.name}" to the active media library? It will become available for playlist compositions.`
+              : `Are you sure you want to archive "${asset.name}"? It will be hidden from new playlist compositions, but will remain safely preserved in storage.`
+          }
+          isLoading={isArchiving}
+          onConfirm={executeToggleArchive}
+          onClose={() => setIsConfirmArchiveOpen(false)}
+        />
+      )}
     </div>
   );
 };

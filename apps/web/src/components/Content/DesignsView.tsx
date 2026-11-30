@@ -38,6 +38,7 @@ import {
   Plus,
 } from 'lucide-react';
 import { DesignPreviewModal } from '@/components/Editor/DesignPreviewModal';
+import { ConfirmationModal } from '@/components/Common/ConfirmationModal';
 
 export interface DesignsViewProps {
   onOpenCreateChoice?: () => void;
@@ -70,6 +71,7 @@ export const DesignsView: React.FC<DesignsViewProps> = ({
 
   // Action states
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
+  const [errorModalMsg, setErrorModalMsg] = useState<string | null>(null);
 
   // Load designs
   const fetchDesigns = useCallback(async () => {
@@ -105,7 +107,7 @@ export const DesignsView: React.FC<DesignsViewProps> = ({
       const res = await api.getDesign({ designId });
       setPreviewDesign(res.design);
     } catch (err: any) {
-      alert(`Failed to load preview: ${err.message}`);
+      setErrorModalMsg(`Failed to load preview: ${err.message}`);
     }
   };
 
@@ -115,7 +117,7 @@ export const DesignsView: React.FC<DesignsViewProps> = ({
       await api.duplicateDesign({ designId, newTitle: `${currentTitle} (Copy)` });
       await fetchDesigns();
     } catch (err: any) {
-      alert(`Failed to duplicate design: ${err.message}`);
+      setErrorModalMsg(`Failed to duplicate design: ${err.message}`);
     } finally {
       setActionLoadingId(null);
     }
@@ -128,7 +130,7 @@ export const DesignsView: React.FC<DesignsViewProps> = ({
       await api.setDesignArchivedStatus({ designId, archived: !isArchived });
       await fetchDesigns();
     } catch (err: any) {
-      alert(`Failed to update archive status: ${err.message}`);
+      setErrorModalMsg(`Failed to update archive status: ${err.message}`);
     } finally {
       setActionLoadingId(null);
     }
@@ -533,6 +535,17 @@ export const DesignsView: React.FC<DesignsViewProps> = ({
           document={previewDesign.document}
         />
       )}
+      {/* Error Alert Modal */}
+      <ConfirmationModal
+        isOpen={Boolean(errorModalMsg)}
+        title="Design Operation Error"
+        message={errorModalMsg}
+        isAlertOnly={true}
+        variant="danger"
+        confirmLabel="Close"
+        onConfirm={() => setErrorModalMsg(null)}
+        onClose={() => setErrorModalMsg(null)}
+      />
     </div>
   );
 };

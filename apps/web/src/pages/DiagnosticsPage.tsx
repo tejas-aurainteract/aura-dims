@@ -152,11 +152,10 @@ export const DiagnosticsPage: React.FC = () => {
               </div>
             </div>
             <div
-              className={`flex items-center gap-2 text-xs font-semibold px-2.5 py-1 rounded-full border ${
-                result?.services.functions.status === 'connected'
+              className={`flex items-center gap-2 text-xs font-semibold px-2.5 py-1 rounded-full border ${result?.services.functions.status === 'connected'
                   ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
                   : 'text-amber-800 bg-amber-50 border-amber-200'
-              }`}
+                }`}
             >
               {result?.services.functions.status === 'connected' ? (
                 <>
@@ -207,4 +206,3 @@ export const DiagnosticsPage: React.FC = () => {
     </div>
   );
 };
-

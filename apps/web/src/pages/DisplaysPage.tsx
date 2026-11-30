@@ -53,6 +53,7 @@ import { BulkImportModal } from '@/components/Rollout/BulkImportModal';
 import { BulkAssignmentModal } from '@/components/Rollout/BulkAssignmentModal';
 import { CommissioningDrawer } from '@/components/Rollout/CommissioningDrawer';
 import { RolloutInventoryView } from '@/components/Rollout/RolloutInventoryView';
+import { ConfirmationModal, type ConfirmationVariant } from '@/components/Common/ConfirmationModal';
 import { downloadDisplaysCsv } from '@/components/Rollout/displayExport';
 import { DisplayDetailsDrawer, type DrawerTab } from '@/components/Displays/DisplayDetailsDrawer';
 import { DeviceMaintenanceModal } from '@/components/Displays/DeviceMaintenanceModal';
@@ -176,6 +177,24 @@ export const DisplaysPage: React.FC = () => {
   const [quickCreatingSite, setQuickCreatingSite] = useState<boolean>(false);
   const [quickCreatingDept, setQuickCreatingDept] = useState<boolean>(false);
 
+  // Reusable Confirmation / Alert Modal State
+  const [confirmModal, setConfirmModal] = useState<{
+    isOpen: boolean;
+    title: string;
+    message: React.ReactNode;
+    confirmLabel?: string;
+    cancelLabel?: string;
+    variant?: ConfirmationVariant;
+    isAlertOnly?: boolean;
+    isLoading?: boolean;
+    onConfirm: () => void | Promise<void>;
+  }>({
+    isOpen: false,
+    title: '',
+    message: '',
+    onConfirm: () => {},
+  });
+
   const handleQuickCreateSite = async () => {
     const siteName = prompt('Enter Enterprise Site name (e.g. Surat Main Campus):', 'Surat Tech Complex');
     if (!siteName || !siteName.trim()) return;
@@ -189,7 +208,15 @@ export const DisplaysPage: React.FC = () => {
       setSites((prev) => ({ ...prev, [res.site.id]: res.site.name }));
       setFormSiteId(res.site.id);
     } catch (err: any) {
-      alert(`Could not create enterprise site: ${err?.message || err}`);
+      setConfirmModal({
+        isOpen: true,
+        title: 'Site Creation Failed',
+        isAlertOnly: true,
+        variant: 'danger',
+        confirmLabel: 'Understood',
+        message: `Could not create enterprise site: ${err?.message || err}`,
+        onConfirm: () => setConfirmModal((prev) => ({ ...prev, isOpen: false })),
+      });
     } finally {
       setQuickCreatingSite(false);
     }
@@ -208,7 +235,15 @@ export const DisplaysPage: React.FC = () => {
       setDepartments((prev) => ({ ...prev, [res.department.id]: res.department.name }));
       setFormDeptId(res.department.id);
     } catch (err: any) {
-      alert(`Could not create department: ${err?.message || err}`);
+      setConfirmModal({
+        isOpen: true,
+        title: 'Department Creation Failed',
+        isAlertOnly: true,
+        variant: 'danger',
+        confirmLabel: 'Understood',
+        message: `Could not create department: ${err?.message || err}`,
+        onConfirm: () => setConfirmModal((prev) => ({ ...prev, isOpen: false })),
+      });
     } finally {
       setQuickCreatingDept(false);
     }
@@ -505,17 +540,8 @@ export const DisplaysPage: React.FC = () => {
     return { total, online, offline, activePlayback, versionLag };
   }, [displays]);
 
-  // Generate pairing code handler
-  const handleGeneratePairingCode = async (display: DigitalDisplay) => {
-    if (display.lifecycle === 'active') {
-      const confirmed = window.confirm(
-        `CAUTION: Digital display "${display.name}" is already registered and active.\n\n` +
-        `Generating a new pairing code will revoke the existing credentials and disconnect the live hardware.\n\n` +
-        `Only proceed if you are replacing the physical hardware device. Do you want to proceed?`
-      );
-      if (!confirmed) return;
-    }
-
+  // Generate pairing code helper
+  const executeGeneratePairingCode = async (display: DigitalDisplay) => {
     setPairingModalDisplay(display);
     setPairingLoading(true);
     setPairingCode(null);
@@ -529,27 +555,90 @@ export const DisplaysPage: React.FC = () => {
       setPairingCode(res.pairingCode);
       setPairingExpiresAt(res.expiresAt);
     } catch (err: any) {
-      alert(`Could not generate pairing code: ${err?.message || err}`);
       setPairingModalDisplay(null);
+      setConfirmModal({
+        isOpen: true,
+        title: 'Pairing Code Error',
+        isAlertOnly: true,
+        variant: 'danger',
+        confirmLabel: 'Understood',
+        message: `Could not generate pairing code: ${err?.message || err}`,
+        onConfirm: () => setConfirmModal((prev) => ({ ...prev, isOpen: false })),
+      });
     } finally {
       setPairingLoading(false);
     }
   };
 
-  // Unpair digital display handler
-  const handleUnpairDisplay = async (display: DigitalDisplay) => {
-    const confirmed = window.confirm(
-      `Are you sure you want to unpair "${display.name}" from Aura DIMS?\n\n` +
-      `This will revoke the digital display credentials and return the device to pending enrollment. You can then generate a new pairing code to re-pair it at any time.\n\n` +
-      `Do you want to proceed?`
-    );
-    if (!confirmed) return;
-
-    try {
-      await api.resetEnrollment({ displayId: display.id });
-    } catch (err: any) {
-      alert(`Could not unpair digital display: ${err?.message || err}`);
+  // Generate pairing code handler with confirmation popup
+  const handleGeneratePairingCode = (display: DigitalDisplay) => {
+    if (display.lifecycle === 'active') {
+      setConfirmModal({
+        isOpen: true,
+        title: 'Revoke Credentials & Re-Pair?',
+        variant: 'warning',
+        confirmLabel: 'Revoke & Generate Code',
+        message: (
+          <div className="space-y-2">
+            <p>
+              Digital display <strong className="font-semibold text-slate-900">{display.name}</strong> is currently registered and active.
+            </p>
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-800 space-y-1">
+              <p className="font-semibold">Hardware Impact:</p>
+              <p>• Generating a new pairing code will revoke existing device credentials and disconnect the live hardware.</p>
+              <p>• Only proceed if you are replacing the physical hardware or re-enrolling this unit.</p>
+            </div>
+          </div>
+        ),
+        onConfirm: async () => {
+          setConfirmModal((prev) => ({ ...prev, isOpen: false }));
+          await executeGeneratePairingCode(display);
+        },
+      });
+      return;
     }
+
+    executeGeneratePairingCode(display);
+  };
+
+  // Unpair digital display handler with confirmation popup
+  const handleUnpairDisplay = (display: DigitalDisplay) => {
+    setConfirmModal({
+      isOpen: true,
+      title: 'Unpair Digital Display',
+      variant: 'danger',
+      confirmLabel: 'Unpair Digital Display',
+      message: (
+        <div className="space-y-2">
+          <p>
+            Are you sure you want to unpair <strong className="font-semibold text-slate-900">{display.name}</strong> from Aura DIMS?
+          </p>
+          <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-[11px] text-rose-700 space-y-1">
+            <p className="font-semibold">Consequences of Unpairing:</p>
+            <p>• Digital display credentials will be revoked immediately.</p>
+            <p>• The unit returns to pending enrollment status.</p>
+            <p>• You can generate a new pairing code to re-pair it at any time.</p>
+          </div>
+        </div>
+      ),
+      onConfirm: async () => {
+        try {
+          setConfirmModal((prev) => ({ ...prev, isLoading: true }));
+          await api.resetEnrollment({ displayId: display.id });
+          setConfirmModal((prev) => ({ ...prev, isOpen: false, isLoading: false }));
+        } catch (err: any) {
+          setConfirmModal({
+            isOpen: true,
+            title: 'Unpair Failed',
+            isAlertOnly: true,
+            variant: 'danger',
+            confirmLabel: 'Understood',
+            message: `Could not unpair digital display: ${err?.message || err}`,
+            onConfirm: () => setConfirmModal((prev) => ({ ...prev, isOpen: false })),
+          });
+        }
+      },
+    });
   };
 
   // Register display handler
@@ -1469,6 +1558,19 @@ export const DisplaysPage: React.FC = () => {
           onDisplayUpdated={() => { }}
         />
       )}
+      {/* Reusable Confirmation and Alert Modal */}
+      <ConfirmationModal
+        isOpen={confirmModal.isOpen}
+        title={confirmModal.title}
+        message={confirmModal.message}
+        confirmLabel={confirmModal.confirmLabel}
+        cancelLabel={confirmModal.cancelLabel}
+        variant={confirmModal.variant}
+        isAlertOnly={confirmModal.isAlertOnly}
+        isLoading={confirmModal.isLoading}
+        onConfirm={confirmModal.onConfirm}
+        onClose={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
+      />
     </div>
   );
 };

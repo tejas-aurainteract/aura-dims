@@ -26,6 +26,7 @@ import { api, getApiErrorMessage } from '@/lib/api';
 import type { PlaylistRecord, DisplayOrientation } from '@aura-dims/display-schema';
 import { CreatePlaylistModal } from './CreatePlaylistModal';
 import { PlaylistPreviewModal } from './PlaylistPreviewModal';
+import { ConfirmationModal } from '@/components/Common/ConfirmationModal';
 
 export interface PlaylistsViewProps {
   departmentId?: string;
@@ -54,6 +55,7 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [editingPlaylist, setEditingPlaylist] = useState<PlaylistRecord | null>(null);
   const [previewingPlaylist, setPreviewingPlaylist] = useState<PlaylistRecord | null>(null);
+  const [errorModalMsg, setErrorModalMsg] = useState<string | null>(null);
 
   const activeDepartmentId = departmentId || userProfile?.departmentId || '';
 
@@ -88,7 +90,7 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
       });
       fetchPlaylists();
     } catch (err: any) {
-      alert(`Archive action failed: ${err.message}`);
+      setErrorModalMsg(`Archive action failed: ${err.message}`);
     }
   };
 
@@ -347,6 +349,17 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
           onClose={() => setPreviewingPlaylist(null)}
         />
       )}
+      {/* Error Alert Modal */}
+      <ConfirmationModal
+        isOpen={Boolean(errorModalMsg)}
+        title="Playlist Operation Error"
+        message={errorModalMsg}
+        isAlertOnly={true}
+        variant="danger"
+        confirmLabel="Close"
+        onConfirm={() => setErrorModalMsg(null)}
+        onClose={() => setErrorModalMsg(null)}
+      />
     </div>
   );
 };

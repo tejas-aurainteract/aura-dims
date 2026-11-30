@@ -46,6 +46,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { api } from '@/lib/api';
 import { startMediaUpload, type UploadProgressEvent } from '@/lib/mediaUpload';
 import { MediaDetailModal } from '@/components/Media/MediaDetailModal';
+import { ConfirmationModal, type ConfirmationVariant } from '@/components/Common/ConfirmationModal';
 import type { MediaAsset, Department, ProjectRecord } from '@aura-dims/display-schema';
 
 export interface AssetFolder {
@@ -91,6 +92,24 @@ export const AssetsPage: React.FC = () => {
   const [newFolderName, setNewFolderName] = useState('');
   const [isCreatingFolder, setIsCreatingFolder] = useState(false);
   const [folderError, setFolderError] = useState<string | null>(null);
+
+  // Confirmation & Alert Modal State
+  const [confirmModal, setConfirmModal] = useState<{
+    isOpen: boolean;
+    title: string;
+    message: React.ReactNode;
+    confirmLabel?: string;
+    cancelLabel?: string;
+    variant?: ConfirmationVariant;
+    isAlertOnly?: boolean;
+    isLoading?: boolean;
+    onConfirm: () => void | Promise<void>;
+  }>({
+    isOpen: false,
+    title: '',
+    message: '',
+    onConfirm: () => {},
+  });
 
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
   const [uploadFile, setUploadFile] = useState<File | null>(null);
@@ -332,25 +351,50 @@ export const AssetsPage: React.FC = () => {
     }
   };
 
-  // Delete Custom Folder Handler
-  const handleDeleteFolder = async (folderId: string, folderName: string, e: React.MouseEvent) => {
+  // Delete Custom Folder Handler with popup modal
+  const handleDeleteFolder = (folderId: string, folderName: string, e: React.MouseEvent) => {
     e.stopPropagation();
     const count = folderAssetCounts.get(folderId) || 0;
     if (count > 0) {
-      alert(`Cannot delete folder "${folderName}" because it contains ${count} asset(s). Move or delete the assets first.`);
+      setConfirmModal({
+        isOpen: true,
+        title: 'Folder Is Not Empty',
+        isAlertOnly: true,
+        variant: 'warning',
+        confirmLabel: 'Understood',
+        message: `Cannot delete folder "${folderName}" because it contains ${count} asset(s). Please move or delete the assets first before deleting this folder.`,
+        onConfirm: () => setConfirmModal((prev) => ({ ...prev, isOpen: false })),
+      });
       return;
     }
 
-    if (!confirm(`Delete folder "${folderName}"?`)) return;
-
-    try {
-      await deleteDoc(doc(db, 'asset_folders', folderId));
-      if (activeFolderId === folderId) {
-        setActiveFolderId(null);
-      }
-    } catch {
-      alert('Failed to delete folder.');
-    }
+    setConfirmModal({
+      isOpen: true,
+      title: 'Delete Folder',
+      variant: 'danger',
+      confirmLabel: 'Delete Folder',
+      message: `Are you sure you want to permanently delete the folder "${folderName}"? This action cannot be undone.`,
+      onConfirm: async () => {
+        try {
+          setConfirmModal((prev) => ({ ...prev, isLoading: true }));
+          await deleteDoc(doc(db, 'asset_folders', folderId));
+          if (activeFolderId === folderId) {
+            setActiveFolderId(null);
+          }
+          setConfirmModal((prev) => ({ ...prev, isOpen: false, isLoading: false }));
+        } catch {
+          setConfirmModal({
+            isOpen: true,
+            title: 'Delete Failed',
+            isAlertOnly: true,
+            variant: 'danger',
+            confirmLabel: 'Close',
+            message: 'Failed to delete folder. Please try again.',
+            onConfirm: () => setConfirmModal((prev) => ({ ...prev, isOpen: false })),
+          });
+        }
+      },
+    });
   };
 
   // Open Upload Modal inside specific folder
@@ -1347,6 +1391,19 @@ export const AssetsPage: React.FC = () => {
           }}
         />
       )}
+      {/* Confirmation & Alert Modal */}
+      <ConfirmationModal
+        isOpen={confirmModal.isOpen}
+        title={confirmModal.title}
+        message={confirmModal.message}
+        confirmLabel={confirmModal.confirmLabel}
+        cancelLabel={confirmModal.cancelLabel}
+        variant={confirmModal.variant}
+        isAlertOnly={confirmModal.isAlertOnly}
+        isLoading={confirmModal.isLoading}
+        onConfirm={confirmModal.onConfirm}
+        onClose={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
+      />
     </div>
   );
 };

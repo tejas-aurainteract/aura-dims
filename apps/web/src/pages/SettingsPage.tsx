@@ -26,6 +26,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { db } from '@/lib/firebase';
 import { collection, onSnapshot, query, orderBy } from 'firebase/firestore';
 import { api } from '@/lib/api';
+import { ConfirmationModal, type ConfirmationVariant } from '@/components/Common/ConfirmationModal';
 import type { Department, DepartmentStatus } from '@aura-dims/display-schema';
 
 export const SettingsPage: React.FC = () => {
@@ -51,6 +52,24 @@ export const SettingsPage: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+
+  // Reusable Confirmation & Alert Modal State
+  const [confirmModal, setConfirmModal] = useState<{
+    isOpen: boolean;
+    title: string;
+    message: React.ReactNode;
+    confirmLabel?: string;
+    cancelLabel?: string;
+    variant?: ConfirmationVariant;
+    isAlertOnly?: boolean;
+    isLoading?: boolean;
+    onConfirm: () => void | Promise<void>;
+  }>({
+    isOpen: false,
+    title: '',
+    message: '',
+    onConfirm: () => {},
+  });
 
   // Fetch departments when Admin
   useEffect(() => {
@@ -130,26 +149,53 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
-  const handleToggleDepartmentStatus = async (dept: Department) => {
+  const handleToggleDepartmentStatus = (dept: Department) => {
     const nextStatus: DepartmentStatus = dept.status === 'active' ? 'inactive' : 'active';
-    const confirmMessage =
-      nextStatus === 'inactive'
-        ? `Are you sure you want to deactivate department "${dept.name}"? Users assigned to this department will not be able to manage its resources.`
-        : `Activate department "${dept.name}"?`;
+    const isDeactivating = nextStatus === 'inactive';
 
-    if (!window.confirm(confirmMessage)) return;
-
-    try {
-      const res = await api.setDepartmentStatus({
-        id: dept.id,
-        status: nextStatus,
-      });
-      setActionSuccess(
-        `Department ${dept.name} is now ${nextStatus}. (${res.affectedUserCount} assigned users affected)`
-      );
-    } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : 'Failed to update department status.');
-    }
+    setConfirmModal({
+      isOpen: true,
+      title: isDeactivating ? 'Deactivate Department' : 'Activate Department',
+      variant: isDeactivating ? 'danger' : 'info',
+      confirmLabel: isDeactivating ? 'Deactivate Department' : 'Activate Department',
+      message: (
+        <div className="space-y-2">
+          <p>
+            {isDeactivating
+              ? `Are you sure you want to deactivate department "${dept.name}"?`
+              : `Activate department "${dept.name}"?`}
+          </p>
+          {isDeactivating && (
+            <p className="text-[11px] text-slate-500">
+              Users assigned to this department will not be able to manage its resources or create new content until reactivated.
+            </p>
+          )}
+        </div>
+      ),
+      onConfirm: async () => {
+        try {
+          setConfirmModal((prev) => ({ ...prev, isLoading: true }));
+          const res = await api.setDepartmentStatus({
+            id: dept.id,
+            status: nextStatus,
+          });
+          setActionSuccess(
+            `Department ${dept.name} is now ${nextStatus}. (${res.affectedUserCount} assigned users affected)`
+          );
+          setConfirmModal((prev) => ({ ...prev, isOpen: false, isLoading: false }));
+        } catch (err: unknown) {
+          setConfirmModal({
+            isOpen: true,
+            title: 'Department Update Failed',
+            isAlertOnly: true,
+            variant: 'danger',
+            confirmLabel: 'Close',
+            message: err instanceof Error ? err.message : 'Failed to update department status.',
+            onConfirm: () => setConfirmModal((prev) => ({ ...prev, isOpen: false })),
+          });
+        }
+      },
+    });
   };
 
   return (
@@ -521,6 +567,19 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
       )}
+      {/* Reusable Confirmation and Alert Modal */}
+      <ConfirmationModal
+        isOpen={confirmModal.isOpen}
+        title={confirmModal.title}
+        message={confirmModal.message}
+        confirmLabel={confirmModal.confirmLabel}
+        cancelLabel={confirmModal.cancelLabel}
+        variant={confirmModal.variant}
+        isAlertOnly={confirmModal.isAlertOnly}
+        isLoading={confirmModal.isLoading}
+        onConfirm={confirmModal.onConfirm}
+        onClose={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
+      />
     </div>
   );
 };

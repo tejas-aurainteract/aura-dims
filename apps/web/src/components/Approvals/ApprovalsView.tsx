@@ -23,6 +23,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { api, getApiErrorMessage } from '@/lib/api';
 import type { ApprovalRecord, ApprovalStatus } from '@aura-dims/display-schema';
 import { ApprovalReviewModal } from './ApprovalReviewModal';
+import { ConfirmationModal, type ConfirmationVariant } from '@/components/Common/ConfirmationModal';
 
 export const ApprovalsView: React.FC = () => {
   const { userProfile } = useAuth();
@@ -36,6 +37,24 @@ export const ApprovalsView: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<'all' | ApprovalStatus>('pending_review');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedApproval, setSelectedApproval] = useState<ApprovalRecord | null>(null);
+
+  // Reusable Confirmation & Alert Modal State
+  const [confirmModal, setConfirmModal] = useState<{
+    isOpen: boolean;
+    title: string;
+    message: React.ReactNode;
+    confirmLabel?: string;
+    cancelLabel?: string;
+    variant?: ConfirmationVariant;
+    isAlertOnly?: boolean;
+    isLoading?: boolean;
+    onConfirm: () => void | Promise<void>;
+  }>({
+    isOpen: false,
+    title: '',
+    message: '',
+    onConfirm: () => {},
+  });
 
   const fetchApprovals = async () => {
     setLoading(true);
@@ -58,17 +77,35 @@ export const ApprovalsView: React.FC = () => {
     fetchApprovals();
   }, [userProfile?.departmentId, isAdmin, statusFilter]);
 
-  const handleWithdraw = async (approval: ApprovalRecord) => {
-    if (!window.confirm(`Withdraw submission for "${approval.playlistTitle}"?`)) return;
-    try {
-      await api.withdrawApproval({
-        approvalId: approval.id,
-        reason: 'Withdrawn by submitter',
-      });
-      fetchApprovals();
-    } catch (err: any) {
-      alert(`Withdrawal failed: ${err.message}`);
-    }
+  const handleWithdraw = (approval: ApprovalRecord) => {
+    setConfirmModal({
+      isOpen: true,
+      title: 'Withdraw Approval Submission',
+      variant: 'warning',
+      confirmLabel: 'Withdraw Submission',
+      message: `Are you sure you want to withdraw the submission for "${approval.playlistTitle}"? This will cancel the editorial review process.`,
+      onConfirm: async () => {
+        try {
+          setConfirmModal((prev) => ({ ...prev, isLoading: true }));
+          await api.withdrawApproval({
+            approvalId: approval.id,
+            reason: 'Withdrawn by submitter',
+          });
+          fetchApprovals();
+          setConfirmModal((prev) => ({ ...prev, isOpen: false, isLoading: false }));
+        } catch (err: any) {
+          setConfirmModal({
+            isOpen: true,
+            title: 'Withdrawal Failed',
+            isAlertOnly: true,
+            variant: 'danger',
+            confirmLabel: 'Close',
+            message: `Withdrawal failed: ${err.message}`,
+            onConfirm: () => setConfirmModal((prev) => ({ ...prev, isOpen: false })),
+          });
+        }
+      },
+    });
   };
 
   const filteredApprovals = useMemo(() => {
@@ -343,6 +380,19 @@ export const ApprovalsView: React.FC = () => {
           }}
         />
       )}
+      {/* Reusable Confirmation and Alert Modal */}
+      <ConfirmationModal
+        isOpen={confirmModal.isOpen}
+        title={confirmModal.title}
+        message={confirmModal.message}
+        confirmLabel={confirmModal.confirmLabel}
+        cancelLabel={confirmModal.cancelLabel}
+        variant={confirmModal.variant}
+        isAlertOnly={confirmModal.isAlertOnly}
+        isLoading={confirmModal.isLoading}
+        onConfirm={confirmModal.onConfirm}
+        onClose={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
+      />
     </div>
   );
 };

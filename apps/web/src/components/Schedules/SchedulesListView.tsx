@@ -34,6 +34,7 @@ import type {
 import { CreateScheduleModal } from './CreateScheduleModal';
 import { DisplayScheduleSimulatorModal } from './DisplayScheduleSimulatorModal';
 import { PublicationRolloutModal } from '@/components/Rollout/PublicationRolloutModal';
+import { ConfirmationModal, type ConfirmationVariant } from '@/components/Common/ConfirmationModal';
 
 export interface SchedulesListViewProps {
   projectId?: string;
@@ -67,6 +68,24 @@ export const SchedulesListView: React.FC<SchedulesListViewProps> = ({
   const [isSimulatorOpen, setIsSimulatorOpen] = useState(false);
   const [selectedRolloutPublication, setSelectedRolloutPublication] = useState<{ id: string; title: string } | null>(null);
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
+
+  // Reusable Confirmation & Alert Modal State
+  const [confirmModal, setConfirmModal] = useState<{
+    isOpen: boolean;
+    title: string;
+    message: React.ReactNode;
+    confirmLabel?: string;
+    cancelLabel?: string;
+    variant?: ConfirmationVariant;
+    isAlertOnly?: boolean;
+    isLoading?: boolean;
+    onConfirm: () => void | Promise<void>;
+  }>({
+    isOpen: false,
+    title: '',
+    message: '',
+    onConfirm: () => {},
+  });
 
   const fetchSchedules = async () => {
     setLoading(true);
@@ -108,76 +127,129 @@ export const SchedulesListView: React.FC<SchedulesListViewProps> = ({
       await api.submitForApproval({ scheduleId: schedule.id });
       fetchSchedules();
     } catch (err: any) {
-      alert(`Submission failed: ${err.message}`);
+      setConfirmModal({
+        isOpen: true,
+        title: 'Submission Failed',
+        isAlertOnly: true,
+        variant: 'danger',
+        confirmLabel: 'Close',
+        message: `Submission failed: ${err.message}`,
+        onConfirm: () => setConfirmModal((prev) => ({ ...prev, isOpen: false })),
+      });
     } finally {
       setActionLoadingId(null);
     }
   };
 
-  const handlePublishNow = async (schedule: ScheduleRecord) => {
-    if (!window.confirm(`Prepare and publish immutable publication package for "${schedule.title}" to ${schedule.targetDisplayIds.length} digital displays?`)) {
-      return;
-    }
-
-    setActionLoadingId(schedule.id);
-    try {
-      // 1. Resolve underlying playlist ID from playlistRevisionId
-      let playlistId: string | null = null;
-      try {
-        const pr = await api.getPlaylistRevision({ revisionId: schedule.playlistRevisionId });
-        playlistId = pr.revision?.playlistId || null;
-      } catch (err) {
-        console.warn('Could not resolve playlistRevision to playlistId', err);
-      }
-
-      // 2. If playlistId resolved, freeze fresh playlist revision with latest visual design edits
-      if (playlistId) {
+  const handlePublishNow = (schedule: ScheduleRecord) => {
+    setConfirmModal({
+      isOpen: true,
+      title: 'Publish Broadcast Schedule',
+      variant: 'info',
+      confirmLabel: 'Publish Now',
+      message: (
+        <div className="space-y-2">
+          <p>
+            Prepare and publish immutable publication package for <strong className="font-semibold text-slate-900">{schedule.title}</strong> to{' '}
+            <strong className="font-semibold text-teal-700">{schedule.targetDisplayIds.length} digital displays</strong>?
+          </p>
+          <div className="p-3 bg-teal-50 border border-teal-200 rounded-xl text-[11px] text-teal-800 space-y-1">
+            <p className="font-semibold">Publication Pipeline:</p>
+            <p>• Visual layouts will be validated and frozen into an immutable revision.</p>
+            <p>• Publication manifest will be dispatched to enrolled digital displays.</p>
+          </div>
+        </div>
+      ),
+      onConfirm: async () => {
+        setActionLoadingId(schedule.id);
         try {
-          const revRes = await api.createPlaylistRevision({ playlistId });
-          if (revRes.revision?.id && revRes.revision.id !== schedule.playlistRevisionId) {
-            await api.updateSchedule({
-              scheduleId: schedule.id,
-              title: schedule.title,
-              playlistRevisionId: revRes.revision.id,
-              playlistTitle: schedule.playlistTitle,
-              targetDisplayIds: schedule.targetDisplayIds,
-              scheduleRule: schedule.scheduleRule,
-              fallbackConfig: schedule.fallbackConfig,
-            });
+          setConfirmModal((prev) => ({ ...prev, isLoading: true }));
+          // 1. Resolve underlying playlist ID from playlistRevisionId
+          let playlistId: string | null = null;
+          try {
+            const pr = await api.getPlaylistRevision({ revisionId: schedule.playlistRevisionId });
+            playlistId = pr.revision?.playlistId || null;
+          } catch (err) {
+            console.warn('Could not resolve playlistRevision to playlistId', err);
           }
-        } catch (freezeErr) {
-          console.warn('Could not auto-freeze latest playlist revision:', freezeErr);
-        }
-      }
 
-      // 3. Prepare and publish publication package
-      const idempotencyKey = `pub_${schedule.id}_${Date.now()}`;
-      await api.preparePublication({
-        scheduleId: schedule.id,
-        idempotencyKey,
-      });
-      fetchSchedules();
-    } catch (err: any) {
-      alert(`Publication preparation failed: ${err.message}`);
-    } finally {
-      setActionLoadingId(null);
-    }
+          // 2. If playlistId resolved, freeze fresh playlist revision with latest visual design edits
+          if (playlistId) {
+            try {
+              const revRes = await api.createPlaylistRevision({ playlistId });
+              if (revRes.revision?.id && revRes.revision.id !== schedule.playlistRevisionId) {
+                await api.updateSchedule({
+                  scheduleId: schedule.id,
+                  title: schedule.title,
+                  playlistRevisionId: revRes.revision.id,
+                  playlistTitle: schedule.playlistTitle,
+                  targetDisplayIds: schedule.targetDisplayIds,
+                  scheduleRule: schedule.scheduleRule,
+                  fallbackConfig: schedule.fallbackConfig,
+                });
+              }
+            } catch (freezeErr) {
+              console.warn('Could not auto-freeze latest playlist revision:', freezeErr);
+            }
+          }
+
+          // 3. Prepare and publish publication package
+          const idempotencyKey = `pub_${schedule.id}_${Date.now()}`;
+          await api.preparePublication({
+            scheduleId: schedule.id,
+            idempotencyKey,
+          });
+          fetchSchedules();
+          setConfirmModal((prev) => ({ ...prev, isOpen: false, isLoading: false }));
+        } catch (err: any) {
+          setConfirmModal({
+            isOpen: true,
+            title: 'Publication Failed',
+            isAlertOnly: true,
+            variant: 'danger',
+            confirmLabel: 'Close',
+            message: `Publication preparation failed: ${err.message}`,
+            onConfirm: () => setConfirmModal((prev) => ({ ...prev, isOpen: false })),
+          });
+        } finally {
+          setActionLoadingId(null);
+        }
+      },
+    });
   };
 
-  const handleWithdraw = async (schedule: ScheduleRecord) => {
-    if (!window.confirm(`Withdraw active broadcast schedule "${schedule.title}"?`)) return;
-    setActionLoadingId(schedule.id);
-    try {
-      await api.setScheduleStatus({
-        scheduleId: schedule.id,
-        status: 'withdrawn',
-      });
-      fetchSchedules();
-    } catch (err: any) {
-      alert(`Withdrawal failed: ${err.message}`);
-    } finally {
-      setActionLoadingId(null);
-    }
+  const handleWithdraw = (schedule: ScheduleRecord) => {
+    setConfirmModal({
+      isOpen: true,
+      title: 'Withdraw Broadcast Schedule',
+      variant: 'warning',
+      confirmLabel: 'Withdraw Schedule',
+      message: `Are you sure you want to withdraw active broadcast schedule "${schedule.title}"? Target digital displays will halt this broadcast sequence.`,
+      onConfirm: async () => {
+        setActionLoadingId(schedule.id);
+        try {
+          setConfirmModal((prev) => ({ ...prev, isLoading: true }));
+          await api.setScheduleStatus({
+            scheduleId: schedule.id,
+            status: 'withdrawn',
+          });
+          fetchSchedules();
+          setConfirmModal((prev) => ({ ...prev, isOpen: false, isLoading: false }));
+        } catch (err: any) {
+          setConfirmModal({
+            isOpen: true,
+            title: 'Withdrawal Failed',
+            isAlertOnly: true,
+            variant: 'danger',
+            confirmLabel: 'Close',
+            message: `Withdrawal failed: ${err.message}`,
+            onConfirm: () => setConfirmModal((prev) => ({ ...prev, isOpen: false })),
+          });
+        } finally {
+          setActionLoadingId(null);
+        }
+      },
+    });
   };
 
   const filteredSchedules = useMemo(() => {
@@ -537,6 +609,19 @@ export const SchedulesListView: React.FC<SchedulesListViewProps> = ({
           onClose={() => setSelectedRolloutPublication(null)}
         />
       )}
+      {/* Reusable Confirmation and Alert Modal */}
+      <ConfirmationModal
+        isOpen={confirmModal.isOpen}
+        title={confirmModal.title}
+        message={confirmModal.message}
+        confirmLabel={confirmModal.confirmLabel}
+        cancelLabel={confirmModal.cancelLabel}
+        variant={confirmModal.variant}
+        isAlertOnly={confirmModal.isAlertOnly}
+        isLoading={confirmModal.isLoading}
+        onConfirm={confirmModal.onConfirm}
+        onClose={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
+      />
     </div>
   );
 };

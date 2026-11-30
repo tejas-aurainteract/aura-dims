@@ -28,6 +28,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { db } from '@/lib/firebase';
 import { collection, onSnapshot, query, orderBy } from 'firebase/firestore';
 import { api } from '@/lib/api';
+import { ConfirmationModal, type ConfirmationVariant } from '@/components/Common/ConfirmationModal';
 import type { UserProfile, UserRole, UserStatus, Department } from '@aura-dims/display-schema';
 
 export const UsersPage: React.FC = () => {
@@ -80,6 +81,24 @@ export const UsersPage: React.FC = () => {
     isOpen: false,
     existingHeadName: '',
     isProvisioning: false,
+  });
+
+  // Reusable Confirmation & Alert Modal State
+  const [confirmModal, setConfirmModal] = useState<{
+    isOpen: boolean;
+    title: string;
+    message: React.ReactNode;
+    confirmLabel?: string;
+    cancelLabel?: string;
+    variant?: ConfirmationVariant;
+    isAlertOnly?: boolean;
+    isLoading?: boolean;
+    onConfirm: () => void | Promise<void>;
+  }>({
+    isOpen: false,
+    title: '',
+    message: '',
+    onConfirm: () => {},
   });
 
   // Real-time Firestore query for users & departments
@@ -289,45 +308,115 @@ export const UsersPage: React.FC = () => {
     }
   };
 
-  const handleToggleStatus = async (user: UserProfile) => {
+  const handleToggleStatus = (user: UserProfile) => {
     const nextStatus: UserStatus = user.status === 'active' ? 'inactive' : 'active';
 
     if (user.role === 'admin' && user.status === 'active' && activeAdminCount <= 1) {
-      alert('Forbidden: Cannot deactivate the last remaining active Administrator in the system.');
+      setConfirmModal({
+        isOpen: true,
+        title: 'Action Forbidden',
+        isAlertOnly: true,
+        variant: 'danger',
+        confirmLabel: 'Understood',
+        message: 'Cannot deactivate the last remaining active Administrator in the system. Please provision another active administrator first.',
+        onConfirm: () => setConfirmModal((prev) => ({ ...prev, isOpen: false })),
+      });
       return;
     }
 
     const isSelf = user.uid === currentAdminProfile?.uid;
-    const confirmPrompt =
-      nextStatus === 'inactive'
-        ? isSelf
-          ? 'Warning: You are about to deactivate your own Administrator account. You will lose access immediately upon deactivation. Continue?'
-          : `Deactivate user account "${user.displayName}" (${user.email})?`
-        : `Re-activate user account "${user.displayName}"?`;
+    const isDeactivating = nextStatus === 'inactive';
 
-    if (!window.confirm(confirmPrompt)) return;
-
-    try {
-      await api.setUserStatus({
-        uid: user.uid,
-        status: nextStatus,
-      });
-      setActionSuccess(`User status changed to ${nextStatus}.`);
-    } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : 'Failed to change user status.');
-    }
+    setConfirmModal({
+      isOpen: true,
+      title: isDeactivating ? 'Deactivate User Account' : 'Reactivate User Account',
+      variant: isDeactivating ? 'danger' : 'info',
+      confirmLabel: isDeactivating ? 'Deactivate Account' : 'Reactivate Account',
+      message: (
+        <div className="space-y-2">
+          <p>
+            {isDeactivating ? (
+              isSelf ? (
+                <span className="text-rose-700 font-semibold">
+                  Warning: You are about to deactivate your own Administrator account. You will lose access immediately upon deactivation.
+                </span>
+              ) : (
+                `Are you sure you want to deactivate the user account for "${user.displayName}" (${user.email})?`
+              )
+            ) : (
+              `Are you sure you want to reactivate access for "${user.displayName}" (${user.email})?`
+            )}
+          </p>
+          {isDeactivating && (
+            <p className="text-[11px] text-slate-500">
+              The user will immediately be blocked from logging into Aura DIMS and their active sessions will be terminated.
+            </p>
+          )}
+        </div>
+      ),
+      onConfirm: async () => {
+        try {
+          setConfirmModal((prev) => ({ ...prev, isLoading: true }));
+          await api.setUserStatus({
+            uid: user.uid,
+            status: nextStatus,
+          });
+          setActionSuccess(`User status changed to ${nextStatus}.`);
+          setConfirmModal((prev) => ({ ...prev, isOpen: false, isLoading: false }));
+        } catch (err: unknown) {
+          setConfirmModal({
+            isOpen: true,
+            title: 'Status Update Failed',
+            isAlertOnly: true,
+            variant: 'danger',
+            confirmLabel: 'Close',
+            message: err instanceof Error ? err.message : 'Failed to change user status.',
+            onConfirm: () => setConfirmModal((prev) => ({ ...prev, isOpen: false })),
+          });
+        }
+      },
+    });
   };
 
   const handleSendResetLink = async (user: UserProfile) => {
     try {
       const res = await api.triggerPasswordReset({ email: user.email });
       if (res.resetLink) {
-        prompt('Password Reset Link (Local Development Mode):', res.resetLink);
+        setConfirmModal({
+          isOpen: true,
+          title: 'Password Reset Link Generated',
+          variant: 'info',
+          confirmLabel: 'Copy Link & Close',
+          cancelLabel: 'Close',
+          message: (
+            <div className="space-y-2">
+              <p>Password reset link for <strong className="font-semibold">{user.email}</strong>:</p>
+              <div className="p-2.5 bg-slate-100 rounded-xl font-mono text-[11px] text-slate-800 break-all select-all border border-slate-200">
+                {res.resetLink}
+              </div>
+            </div>
+          ),
+          onConfirm: () => {
+            if (res.resetLink) {
+              navigator.clipboard.writeText(res.resetLink);
+              setActionSuccess('Password reset link copied to clipboard.');
+            }
+            setConfirmModal((prev) => ({ ...prev, isOpen: false }));
+          },
+        });
       } else {
         setActionSuccess(`Password reset email triggered for ${user.email}.`);
       }
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : 'Failed to send password reset email.');
+      setConfirmModal({
+        isOpen: true,
+        title: 'Reset Email Failed',
+        isAlertOnly: true,
+        variant: 'danger',
+        confirmLabel: 'Close',
+        message: err instanceof Error ? err.message : 'Failed to send password reset email.',
+        onConfirm: () => setConfirmModal((prev) => ({ ...prev, isOpen: false })),
+      });
     }
   };
 
@@ -912,6 +1001,19 @@ export const UsersPage: React.FC = () => {
           </div>
         </div>
       )}
+      {/* Reusable Confirmation and Alert Modal */}
+      <ConfirmationModal
+        isOpen={confirmModal.isOpen}
+        title={confirmModal.title}
+        message={confirmModal.message}
+        confirmLabel={confirmModal.confirmLabel}
+        cancelLabel={confirmModal.cancelLabel}
+        variant={confirmModal.variant}
+        isAlertOnly={confirmModal.isAlertOnly}
+        isLoading={confirmModal.isLoading}
+        onConfirm={confirmModal.onConfirm}
+        onClose={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
+      />
     </div>
   );
 };

@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { api } from '@/lib/api';
+import { ConfirmationModal } from '@/components/Common/ConfirmationModal';
 import type { ApprovalRecord } from '@aura-dims/display-schema';
 
 interface ApprovalReviewModalProps {
@@ -42,19 +43,17 @@ export const ApprovalReviewModal: React.FC<ApprovalReviewModalProps> = ({
   const [rejectionReason, setRejectionReason] = useState('');
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [isConfirmApproveOpen, setIsConfirmApproveOpen] = useState(false);
 
   const isLandscape = approval.orientation === 'landscape';
   const rule = approval.scheduleRule;
 
-  const handleApprove = async () => {
-    const targetCount = approval.targetDisplayIds?.length ?? 0;
-    const confirmMsg = targetCount > 0
-      ? `Approve publication for "${approval.playlistTitle}" to ${targetCount} digital displays?`
-      : `Approve general availability for "${approval.playlistTitle || (approval as any).assetTitle}"?`;
-    if (!window.confirm(confirmMsg)) {
-      return;
-    }
+  const handleApprove = () => {
+    setIsConfirmApproveOpen(true);
+  };
 
+  const executeApprove = async () => {
+    setIsConfirmApproveOpen(false);
     setProcessing(true);
     setError(null);
     try {
@@ -361,6 +360,21 @@ export const ApprovalReviewModal: React.FC<ApprovalReviewModalProps> = ({
           </div>
         </div>
       </div>
+      {/* Approval Confirmation Modal */}
+      <ConfirmationModal
+        isOpen={isConfirmApproveOpen}
+        title="Approve Publication Submission"
+        variant="success"
+        confirmLabel="Confirm Approval"
+        message={
+          (approval.targetDisplayIds?.length ?? 0) > 0
+            ? `Are you sure you want to approve publication for "${approval.playlistTitle}" to ${approval.targetDisplayIds.length} digital displays? An immutable publication package will be prepared and queued for delivery.`
+            : `Are you sure you want to approve general availability for "${approval.playlistTitle || (approval as any).assetTitle}"?`
+        }
+        isLoading={processing}
+        onConfirm={executeApprove}
+        onClose={() => setIsConfirmApproveOpen(false)}
+      />
     </div>
   );
 };

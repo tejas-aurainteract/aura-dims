@@ -25,6 +25,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { api, getApiErrorMessage } from '@/lib/api';
+import { ConfirmationModal, type ConfirmationVariant } from '@/components/Common/ConfirmationModal';
 import type {
   PlannedInstallation,
   CommissioningStatus,
@@ -69,6 +70,24 @@ export const RolloutInventoryView: React.FC<RolloutInventoryViewProps> = ({
 
   // Convert state
   const [convertingId, setConvertingId] = useState<string | null>(null);
+
+  // Reusable Confirmation & Alert Modal State
+  const [confirmModal, setConfirmModal] = useState<{
+    isOpen: boolean;
+    title: string;
+    message: React.ReactNode;
+    confirmLabel?: string;
+    cancelLabel?: string;
+    variant?: ConfirmationVariant;
+    isAlertOnly?: boolean;
+    isLoading?: boolean;
+    onConfirm: () => void | Promise<void>;
+  }>({
+    isOpen: false,
+    title: '',
+    message: '',
+    onConfirm: () => {},
+  });
 
   const fetchPlanned = async () => {
     setLoading(true);
@@ -161,23 +180,38 @@ export const RolloutInventoryView: React.FC<RolloutInventoryViewProps> = ({
     }
   };
 
-  const handleConvertToOperational = async (plannedId: string, name: string) => {
-    if (!window.confirm(`Convert planned record "${name}" to an operational digital display awaiting physical enrollment?`)) {
-      return;
-    }
-
-    setConvertingId(plannedId);
-    try {
-      await api.convertPlannedToRegistered({ plannedInstallationId: plannedId });
-      fetchPlanned();
-      if (onConvertedToOperational) {
-        onConvertedToOperational();
-      }
-    } catch (err: any) {
-      alert(getApiErrorMessage(err, 'Could not convert planned installation.'));
-    } finally {
-      setConvertingId(null);
-    }
+  const handleConvertToOperational = (plannedId: string, name: string) => {
+    setConfirmModal({
+      isOpen: true,
+      title: 'Convert to Operational Digital Display',
+      variant: 'info',
+      confirmLabel: 'Convert Display',
+      message: `Are you sure you want to convert planned installation "${name}" to an operational digital display awaiting physical enrollment?`,
+      onConfirm: async () => {
+        setConvertingId(plannedId);
+        try {
+          setConfirmModal((prev) => ({ ...prev, isLoading: true }));
+          await api.convertPlannedToRegistered({ plannedInstallationId: plannedId });
+          fetchPlanned();
+          if (onConvertedToOperational) {
+            onConvertedToOperational();
+          }
+          setConfirmModal((prev) => ({ ...prev, isOpen: false, isLoading: false }));
+        } catch (err: any) {
+          setConfirmModal({
+            isOpen: true,
+            title: 'Conversion Failed',
+            isAlertOnly: true,
+            variant: 'danger',
+            confirmLabel: 'Close',
+            message: getApiErrorMessage(err, 'Could not convert planned installation.'),
+            onConfirm: () => setConfirmModal((prev) => ({ ...prev, isOpen: false })),
+          });
+        } finally {
+          setConvertingId(null);
+        }
+      },
+    });
   };
 
   return (
@@ -584,6 +618,19 @@ export const RolloutInventoryView: React.FC<RolloutInventoryViewProps> = ({
           </div>
         </div>
       )}
+      {/* Reusable Confirmation and Alert Modal */}
+      <ConfirmationModal
+        isOpen={confirmModal.isOpen}
+        title={confirmModal.title}
+        message={confirmModal.message}
+        confirmLabel={confirmModal.confirmLabel}
+        cancelLabel={confirmModal.cancelLabel}
+        variant={confirmModal.variant}
+        isAlertOnly={confirmModal.isAlertOnly}
+        isLoading={confirmModal.isLoading}
+        onConfirm={confirmModal.onConfirm}
+        onClose={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
+      />
     </div>
   );
 };

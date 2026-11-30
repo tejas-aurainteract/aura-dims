@@ -50,6 +50,7 @@ import { EditorAssetPickerModal } from '@/components/Editor/EditorAssetPickerMod
 import { OrientationConversionModal } from '@/components/Editor/OrientationConversionModal';
 import { ConflictModal } from '@/components/Editor/ConflictModal';
 import { SaveAsTemplateModal } from '@/components/Editor/SaveAsTemplateModal';
+import { ConfirmationModal, type ConfirmationVariant } from '@/components/Common/ConfirmationModal';
 import { Loader2, AlertCircle, RefreshCw, Lock } from 'lucide-react';
 
 export const DesignEditorPage: React.FC = () => {
@@ -106,6 +107,24 @@ export const DesignEditorPage: React.FC = () => {
   // Loading & error
   const [initialLoading, setInitialLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  // Reusable Confirmation & Alert Modal State
+  const [confirmModal, setConfirmModal] = useState<{
+    isOpen: boolean;
+    title: string;
+    message: React.ReactNode;
+    confirmLabel?: string;
+    cancelLabel?: string;
+    variant?: ConfirmationVariant;
+    isAlertOnly?: boolean;
+    isLoading?: boolean;
+    onConfirm: () => void | Promise<void>;
+  }>({
+    isOpen: false,
+    title: '',
+    message: '',
+    onConfirm: () => {},
+  });
 
   // Fetch initial design
   const loadDesignData = useCallback(async () => {
@@ -295,12 +314,7 @@ export const DesignEditorPage: React.FC = () => {
     }
   };
 
-  const handleExit = () => {
-    if (saveStatus === 'unsaved') {
-      if (!window.confirm('You have unsaved changes. Are you sure you want to exit without saving?')) {
-        return;
-      }
-    }
+  const navigateExit = () => {
     if (design?.projectId) {
       navigate(`/projects/${design.projectId}?tab=designs`);
     } else if (window.history.length > 1) {
@@ -308,6 +322,25 @@ export const DesignEditorPage: React.FC = () => {
     } else {
       navigate('/projects');
     }
+  };
+
+  const handleExit = () => {
+    if (saveStatus === 'unsaved') {
+      setConfirmModal({
+        isOpen: true,
+        title: 'Unsaved Changes',
+        variant: 'warning',
+        confirmLabel: 'Discard & Exit',
+        cancelLabel: 'Keep Editing',
+        message: 'You have unsaved changes in this visual layout. Are you sure you want to exit without saving?',
+        onConfirm: () => {
+          setConfirmModal((prev) => ({ ...prev, isOpen: false }));
+          navigateExit();
+        },
+      });
+      return;
+    }
+    navigateExit();
   };
 
   // Beforeunload warning on unsaved changes
@@ -430,7 +463,15 @@ export const DesignEditorPage: React.FC = () => {
     fontWeight: 'normal' | 'medium' | 'bold'
   ) => {
     if (currentSlide.elements.length >= DESIGN_CONSTRAINTS.MAX_ELEMENTS_PER_SLIDE) {
-      alert(`Maximum of ${DESIGN_CONSTRAINTS.MAX_ELEMENTS_PER_SLIDE} elements allowed per slide.`);
+      setConfirmModal({
+        isOpen: true,
+        title: 'Element Limit Reached',
+        isAlertOnly: true,
+        variant: 'warning',
+        confirmLabel: 'Understood',
+        message: `Maximum of ${DESIGN_CONSTRAINTS.MAX_ELEMENTS_PER_SLIDE} elements allowed per slide for digital display playback performance.`,
+        onConfirm: () => setConfirmModal((prev) => ({ ...prev, isOpen: false })),
+      });
       return;
     }
 
@@ -469,7 +510,15 @@ export const DesignEditorPage: React.FC = () => {
 
   const handleAddShape = (shapeType: ShapeType) => {
     if (currentSlide.elements.length >= DESIGN_CONSTRAINTS.MAX_ELEMENTS_PER_SLIDE) {
-      alert(`Maximum of ${DESIGN_CONSTRAINTS.MAX_ELEMENTS_PER_SLIDE} elements allowed per slide.`);
+      setConfirmModal({
+        isOpen: true,
+        title: 'Element Limit Reached',
+        isAlertOnly: true,
+        variant: 'warning',
+        confirmLabel: 'Understood',
+        message: `Maximum of ${DESIGN_CONSTRAINTS.MAX_ELEMENTS_PER_SLIDE} elements allowed per slide for digital display playback performance.`,
+        onConfirm: () => setConfirmModal((prev) => ({ ...prev, isOpen: false })),
+      });
       return;
     }
 
@@ -645,7 +694,15 @@ export const DesignEditorPage: React.FC = () => {
 
   const handleAddSlide = () => {
     if (slides.length >= DESIGN_CONSTRAINTS.MAX_SLIDES_PER_DESIGN) {
-      alert(`Maximum of ${DESIGN_CONSTRAINTS.MAX_SLIDES_PER_DESIGN} slides reached.`);
+      setConfirmModal({
+        isOpen: true,
+        title: 'Slide Limit Reached',
+        isAlertOnly: true,
+        variant: 'warning',
+        confirmLabel: 'Understood',
+        message: `Maximum of ${DESIGN_CONSTRAINTS.MAX_SLIDES_PER_DESIGN} slides reached for this visual layout.`,
+        onConfirm: () => setConfirmModal((prev) => ({ ...prev, isOpen: false })),
+      });
       return;
     }
     const newSlide: DesignSlide = {
@@ -905,7 +962,15 @@ export const DesignEditorPage: React.FC = () => {
             setConflictModalOpen(false);
             navigate(`/content/editor/${dup.design.id}`);
           } catch (err: any) {
-            alert(`Failed to save copy: ${err.message}`);
+            setConfirmModal({
+              isOpen: true,
+              title: 'Copy Failed',
+              isAlertOnly: true,
+              variant: 'danger',
+              confirmLabel: 'Close',
+              message: `Failed to save copy: ${err.message}`,
+              onConfirm: () => setConfirmModal((prev) => ({ ...prev, isOpen: false })),
+            });
           } finally {
             setIsSaving(false);
           }
@@ -926,6 +991,19 @@ export const DesignEditorPage: React.FC = () => {
         onClose={() => setSaveTemplateModalOpen(false)}
         document={design.document}
         defaultTitle={title}
+      />
+      {/* Reusable Confirmation and Alert Modal */}
+      <ConfirmationModal
+        isOpen={confirmModal.isOpen}
+        title={confirmModal.title}
+        message={confirmModal.message}
+        confirmLabel={confirmModal.confirmLabel}
+        cancelLabel={confirmModal.cancelLabel}
+        variant={confirmModal.variant}
+        isAlertOnly={confirmModal.isAlertOnly}
+        isLoading={confirmModal.isLoading}
+        onConfirm={confirmModal.onConfirm}
+        onClose={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
       />
     </div>
   );
