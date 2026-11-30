@@ -48,6 +48,7 @@ exports.assertProjectRole = assertProjectRole;
 const https_1 = require("firebase-functions/v2/https");
 const crypto = __importStar(require("crypto"));
 const common_js_1 = require("./common.js");
+const emailService_js_1 = require("./emailService.js");
 /**
  * Explicitly named constant specifying roles authorized to create projects.
  * Can be tuned or extended by administrators.
@@ -451,6 +452,21 @@ exports.addProjectMember = (0, https_1.onCall)(common_js_1.CALLABLE_OPTS, async 
         newState: member,
         metadata: { projectId, departmentId: project.departmentId, targetProjectRole: role },
     });
+    // Dispatch Brevo notification email to newly enrolled member
+    try {
+        if (targetUser.email) {
+            await (0, emailService_js_1.sendProjectMemberAddedEmail)({
+                toEmail: targetUser.email,
+                displayName: targetUser.displayName || targetUser.email,
+                projectName: project.name,
+                role,
+                addedByName: caller.displayName || caller.email,
+            });
+        }
+    }
+    catch (emailErr) {
+        console.warn('[Aura DIMS] Could not dispatch project membership email via Brevo:', emailErr);
+    }
     return { member };
 });
 exports.removeProjectMember = (0, https_1.onCall)(common_js_1.CALLABLE_OPTS, async (request) => {

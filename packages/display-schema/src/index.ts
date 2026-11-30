@@ -563,6 +563,15 @@ export interface TriggerPasswordResetResponse {
   resetLink?: string;
 }
 
+export interface RequestPasswordResetRequest {
+  email: string;
+}
+
+export interface RequestPasswordResetResponse {
+  success: boolean;
+  message: string;
+}
+
 export interface CreateDepartmentRequest {
   name: string;
   code: string;

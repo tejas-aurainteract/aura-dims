@@ -17,6 +17,8 @@ import type {
   SetUserStatusResponse,
   TriggerPasswordResetRequest,
   TriggerPasswordResetResponse,
+  RequestPasswordResetRequest,
+  RequestPasswordResetResponse,
   CreateDepartmentRequest,
   CreateDepartmentResponse,
   CreateSiteRequest,
@@ -203,6 +205,18 @@ export const api = {
 
   triggerPasswordReset: async (req: TriggerPasswordResetRequest): Promise<TriggerPasswordResetResponse> => {
     const fn = httpsCallable<TriggerPasswordResetRequest, TriggerPasswordResetResponse>(functions, 'triggerPasswordReset');
+    const result = await fn(req);
+    return result.data;
+  },
+
+  requestPasswordReset: async (req: RequestPasswordResetRequest): Promise<RequestPasswordResetResponse> => {
+    const fn = httpsCallable<RequestPasswordResetRequest, RequestPasswordResetResponse>(functions, 'requestPasswordReset');
+    const result = await fn(req);
+    return result.data;
+  },
+
+  sendTestEmail: async (req: { toEmail: string; subject?: string }): Promise<{ success: boolean; messageId?: string; error?: string }> => {
+    const fn = httpsCallable<{ toEmail: string; subject?: string }, { success: boolean; messageId?: string; error?: string }>(functions, 'sendTestEmail');
     const result = await fn(req);
     return result.data;
   },

@@ -41,6 +41,7 @@ import type {
   UserProfile,
   MediaAsset,
 } from '@aura-dims/display-schema';
+import { sendProjectMemberAddedEmail } from './emailService.js';
 
 /**
  * Explicitly named constant specifying roles authorized to create projects.
@@ -569,6 +570,21 @@ export const addProjectMember = onCall(
       newState: member as unknown as Record<string, unknown>,
       metadata: { projectId, departmentId: project.departmentId, targetProjectRole: role },
     });
+
+    // Dispatch Brevo notification email to newly enrolled member
+    try {
+      if (targetUser.email) {
+        await sendProjectMemberAddedEmail({
+          toEmail: targetUser.email,
+          displayName: targetUser.displayName || targetUser.email,
+          projectName: project.name,
+          role,
+          addedByName: caller.displayName || caller.email,
+        });
+      }
+    } catch (emailErr) {
+      console.warn('[Aura DIMS] Could not dispatch project membership email via Brevo:', emailErr);
+    }
 
     return { member };
   }

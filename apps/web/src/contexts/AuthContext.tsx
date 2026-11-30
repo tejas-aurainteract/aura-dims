@@ -18,6 +18,7 @@ import {
 } from 'firebase/auth';
 import { doc, getDoc, collection, query, where, limit, getDocs } from 'firebase/firestore';
 import { auth, db } from '@/lib/firebase';
+import { api } from '@/lib/api';
 import type { UserProfile, Department } from '@aura-dims/display-schema';
 
 export interface AuthContextType {
@@ -178,22 +179,22 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   };
 
   /**
-   * Send password reset email with generic confirmation.
+   * Send password reset email with generic confirmation via Brevo Cloud Function.
    * Does NOT reveal whether an account exists for the submitted email address.
    */
   const sendPasswordReset = async (email: string): Promise<{ success: boolean; message: string }> => {
     setError(null);
     const genericSuccess = 'If an account matches this email, instructions to reset your password have been sent. Please check your inbox and spam folder.';
     try {
-      await sendPasswordResetEmail(auth, email.trim());
-      return { success: true, message: genericSuccess };
+      const res = await api.requestPasswordReset({ email: email.trim() });
+      return { success: true, message: res.message || genericSuccess };
     } catch (err: unknown) {
-      const authError = err as { code?: string };
-      // Return network errors explicitly, but obscure non-existent user errors for security
-      if (authError.code === 'auth/network-request-failed') {
-        throw new Error('Network error. Unable to send password reset request. Please check your connection.');
+      // Fallback to client-side Firebase Auth SDK if callable fails
+      try {
+        await sendPasswordResetEmail(auth, email.trim());
+      } catch (fallbackErr) {
+        console.warn('[Aura DIMS] Auth fallback password reset error:', fallbackErr);
       }
-      // Return generic message for any other reason so attacker cannot enumerate valid emails
       return { success: true, message: genericSuccess };
     }
   };

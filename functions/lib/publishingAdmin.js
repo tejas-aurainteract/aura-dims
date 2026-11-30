@@ -50,6 +50,7 @@ const https_1 = require("firebase-functions/v2/https");
 const admin = __importStar(require("firebase-admin"));
 const firestore_1 = require("firebase-admin/firestore");
 const crypto = __importStar(require("node:crypto"));
+const emailService_js_1 = require("./emailService.js");
 const display_schema_1 = require("@aura-dims/display-schema");
 const db = admin.firestore();
 const storage = admin.storage();
@@ -1058,6 +1059,33 @@ exports.submitForApproval = (0, https_1.onCall)(CALLABLE_OPTS, async (request) =
         newState: { scheduleId, targetDisplayCount: displayIds.length },
         metadata: { departmentId: schedule.departmentId },
     });
+    // Dispatch Brevo notification email to Department Head & Admins
+    try {
+        const headsSnap = await db
+            .collection('users')
+            .where('role', 'in', ['admin', 'department_head'])
+            .where('status', '==', 'active')
+            .get();
+        for (const d of headsSnap.docs) {
+            const u = d.data();
+            if (u.role === 'admin' || u.departmentId === schedule.departmentId) {
+                if (u.email) {
+                    await (0, emailService_js_1.sendApprovalSubmittedEmail)({
+                        reviewerEmail: u.email,
+                        reviewerName: u.displayName || u.email,
+                        playlistTitle: schedule.playlistTitle,
+                        submitterName: caller.displayName || caller.email,
+                        departmentName: schedule.departmentName || undefined,
+                        targetDisplayCount: displayIds.length,
+                        approvalId: approvalRecord.id,
+                    });
+                }
+            }
+        }
+    }
+    catch (emailErr) {
+        console.warn('[Aura DIMS] Could not dispatch approval submission email via Brevo:', emailErr);
+    }
     return { approval: approvalRecord, schedule: updatedSchedule };
 });
 exports.reviewApproval = (0, https_1.onCall)(CALLABLE_OPTS, async (request) => {
@@ -1148,6 +1176,29 @@ exports.reviewApproval = (0, https_1.onCall)(CALLABLE_OPTS, async (request) => {
         newState: { status: newStatus, reviewer: caller.displayName, reason: rejectionReason || null },
         metadata: { departmentId: approval.departmentId },
     });
+    // Dispatch Brevo notification email to submitter
+    try {
+        if (approval.submittedBy) {
+            const submitterDoc = await db.collection('users').doc(approval.submittedBy).get();
+            if (submitterDoc.exists) {
+                const submitter = submitterDoc.data();
+                if (submitter.email) {
+                    await (0, emailService_js_1.sendApprovalDecisionEmail)({
+                        submitterEmail: submitter.email,
+                        submitterName: submitter.displayName || submitter.email,
+                        playlistTitle: approval.playlistTitle,
+                        decision,
+                        reviewerName: caller.displayName || caller.email,
+                        rejectionReason,
+                        targetDisplayCount: approval.targetDisplayIds?.length || 0,
+                    });
+                }
+            }
+        }
+    }
+    catch (emailErr) {
+        console.warn('[Aura DIMS] Could not dispatch approval decision email via Brevo:', emailErr);
+    }
     return { approval: updatedApproval, schedule: updatedSchedule };
 });
 exports.withdrawApproval = (0, https_1.onCall)(CALLABLE_OPTS, async (request) => {

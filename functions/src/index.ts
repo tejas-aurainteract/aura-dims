@@ -24,6 +24,8 @@ import type {
   SetUserStatusResponse,
   TriggerPasswordResetRequest,
   TriggerPasswordResetResponse,
+  RequestPasswordResetRequest,
+  RequestPasswordResetResponse,
   CreateDepartmentRequest,
   CreateDepartmentResponse,
   UpdateDepartmentRequest,
@@ -33,6 +35,7 @@ import type {
   ProjectMember,
   ProjectMemberRole,
 } from '@aura-dims/display-schema';
+import { sendUserWelcomeEmail, sendPasswordResetEmail } from './emailService.js';
 
 // Initialize Firebase Admin SDK once
 if (admin.apps.length === 0) {
@@ -409,6 +412,27 @@ export const provisionUser = onCall<ProvisionUserRequest, Promise<ProvisionUserR
         console.warn('[Aura DIMS] Could not generate password reset link:', linkErr);
       }
 
+      // Dispatch Welcome Email via Brevo
+      try {
+        let deptName: string | undefined;
+        if (finalDepartmentId) {
+          const dSnap = await db.collection('departments').doc(finalDepartmentId).get();
+          if (dSnap.exists) {
+            deptName = (dSnap.data() as Department)?.name;
+          }
+        }
+        await sendUserWelcomeEmail({
+          toEmail: cleanEmail,
+          displayName: cleanName,
+          role,
+          departmentName: deptName,
+          setupLink,
+          temporaryPassword: temporaryPassword || undefined,
+        });
+      } catch (emailErr) {
+        console.warn('[Aura DIMS] Could not dispatch welcome email via Brevo:', emailErr);
+      }
+
       // Record Audit Event
       await writeAuditLog({
         actorId: caller.uid,
@@ -763,6 +787,22 @@ export const triggerPasswordReset = onCall<TriggerPasswordResetRequest, Promise<
     const cleanEmail = email.trim().toLowerCase();
     const link = await admin.auth().generatePasswordResetLink(cleanEmail);
 
+    // Dispatch Password Reset Email via Brevo
+    try {
+      let targetDisplayName: string | undefined;
+      const uSnap = await db.collection('users').where('email', '==', cleanEmail).limit(1).get();
+      if (!uSnap.empty) {
+        targetDisplayName = (uSnap.docs[0].data() as UserProfile).displayName;
+      }
+      await sendPasswordResetEmail({
+        toEmail: cleanEmail,
+        displayName: targetDisplayName,
+        resetLink: link,
+      });
+    } catch (emailErr) {
+      console.warn('[Aura DIMS] Could not dispatch password reset email via Brevo:', emailErr);
+    }
+
     await writeAuditLog({
       actorId: caller.uid,
       action: 'user.password_reset_triggered',
@@ -775,6 +815,57 @@ export const triggerPasswordReset = onCall<TriggerPasswordResetRequest, Promise<
       success: true,
       message: 'Password reset link generated successfully.',
       resetLink: link,
+    };
+  }
+);
+
+/**
+ * Public self-service password reset request from the login screen ("Forgot password?").
+ * Sends an email via Brevo if an account matches the email, preventing user enumeration.
+ */
+export const requestPasswordReset = onCall<RequestPasswordResetRequest, Promise<RequestPasswordResetResponse>>(
+  { cors: true, region: REGION },
+  async (request) => {
+    const { email } = request.data || {};
+    const genericSuccess =
+      'If an account matches this email, instructions to reset your password have been sent. Please check your inbox and spam folder.';
+
+    if (!email || typeof email !== 'string' || !email.includes('@')) {
+      return { success: true, message: genericSuccess };
+    }
+
+    const cleanEmail = email.trim().toLowerCase();
+
+    try {
+      const link = await admin.auth().generatePasswordResetLink(cleanEmail);
+
+      let targetDisplayName: string | undefined;
+      const uSnap = await db.collection('users').where('email', '==', cleanEmail).limit(1).get();
+      if (!uSnap.empty) {
+        targetDisplayName = (uSnap.docs[0].data() as UserProfile).displayName;
+      }
+
+      await sendPasswordResetEmail({
+        toEmail: cleanEmail,
+        displayName: targetDisplayName,
+        resetLink: link,
+      });
+
+      await writeAuditLog({
+        actorId: 'system',
+        action: 'user.public_password_reset_requested',
+        targetId: cleanEmail,
+        targetType: 'user',
+        metadata: { requestedEmail: cleanEmail },
+      });
+    } catch (err: any) {
+      // Do not reveal if the account exists or failed internally (prevent user enumeration)
+      console.warn('[Aura DIMS] Public password reset notice:', err?.message || err);
+    }
+
+    return {
+      success: true,
+      message: genericSuccess,
     };
   }
 );
@@ -1091,5 +1182,29 @@ export {
   moveAssetProject,
   ALLOWED_PROJECT_CREATOR_ROLES,
 } from './projectsAdmin';
+
+/**
+ * Admin utility to test Brevo transactional email delivery.
+ */
+export const sendTestEmail = onCall<{ toEmail: string; subject?: string }, Promise<{ success: boolean; messageId?: string; error?: string }>>(
+  { cors: true, region: REGION },
+  async (request) => {
+    await assertAdminCaller(request.auth);
+    const { toEmail, subject } = request.data;
+    if (!toEmail || !toEmail.includes('@')) {
+      throw new HttpsError('invalid-argument', 'Valid recipient email is required.');
+    }
+
+    const { sendBrevoEmail } = await import('./emailService.js');
+    const result = await sendBrevoEmail({
+      to: [{ email: toEmail.trim().toLowerCase() }],
+      subject: subject || 'Aura DIMS - Brevo Email Delivery Test',
+      htmlContent: '<p>This is a test notification confirming that Brevo email delivery is active on Aura DIMS.</p>',
+    });
+
+    return result;
+  }
+);
+
 
 

@@ -41,13 +41,14 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.preparePublication = exports.getApproval = exports.listApprovals = exports.withdrawApproval = exports.reviewApproval = exports.submitForApproval = exports.setScheduleStatus = exports.listSchedules = exports.getSchedule = exports.updateSchedule = exports.createSchedule = exports.getPlaylistRevision = exports.createPlaylistRevision = exports.setPlaylistArchivedStatus = exports.listPlaylists = exports.getPlaylist = exports.updatePlaylist = exports.createPlaylist = exports.getDesignRevision = exports.listDesignRevisions = exports.createDesignRevision = exports.seedStarterTemplates = exports.setTemplateArchivedStatus = exports.instantiateTemplate = exports.createTemplate = exports.listTemplates = exports.convertDesignOrientation = exports.listDesigns = exports.setDesignArchivedStatus = exports.duplicateDesign = exports.updateDesign = exports.getDesign = exports.createDesign = exports.cleanupExpiredUploads = exports.listMediaAssets = exports.setMediaArchivedStatus = exports.updateMediaMetadata = exports.getMediaPreviewUrl = exports.finalizeMediaUpload = exports.initiateMediaUpload = exports.setDepartmentStatus = exports.updateDepartment = exports.createDepartment = exports.triggerPasswordReset = exports.setUserActiveStatus = exports.updateUser = exports.provisionUser = exports.ensureGeneralProject = exports.apiHealth = exports.healthCheck = void 0;
-exports.createProject = exports.reportDeviceShutdown = exports.discardDisplayPreview = exports.getDisplayPreviewUrl = exports.uploadDevicePreview = exports.expireStaleOperationsScheduled = exports.retryDisplayOperation = exports.cancelDisplayOperation = exports.reportDeviceOperation = exports.renewOperationLease = exports.claimDeviceOperation = exports.listDisplayOperations = exports.requestDisplayOperation = exports.retryPublicationTarget = exports.getPublicationRolloutProgress = exports.convertPlannedToRegistered = exports.updatePlannedInstallation = exports.createPlannedInstallation = exports.listPlannedInstallations = exports.finalizeCommissioning = exports.updateCommissioningCheck = exports.getCommissioningChecklist = exports.executeBulkAssignDisplays = exports.preflightBulkAssignDisplays = exports.executeBulkDisplayImport = exports.preflightBulkDisplayImport = exports.getDisplay = exports.listDisplays = exports.reportDeviceHeartbeat = exports.reportDeviceDelivery = exports.getDevicePublicationManifest = exports.getDevicePublication = exports.deviceSignIn = exports.redeemPairingCode = exports.listUserAssignments = exports.unassignDisplayUser = exports.assignDisplayUser = exports.generateDisplayPairingCode = exports.resetEnrollment = exports.setDisplayLifecycle = exports.updateDisplay = exports.registerDisplay = exports.setDisplayGroupStatus = exports.updateDisplayGroup = exports.createDisplayGroup = exports.updateSite = exports.createSite = exports.evaluateSchedulePreview = exports.setUserDirectPublishPermission = exports.rollbackPublication = void 0;
-exports.ALLOWED_PROJECT_CREATOR_ROLES = exports.moveAssetProject = exports.listProjectMembers = exports.updateProjectMemberRole = exports.removeProjectMember = exports.addProjectMember = exports.listProjects = exports.archiveProject = exports.updateProject = void 0;
+exports.getApproval = exports.listApprovals = exports.withdrawApproval = exports.reviewApproval = exports.submitForApproval = exports.setScheduleStatus = exports.listSchedules = exports.getSchedule = exports.updateSchedule = exports.createSchedule = exports.getPlaylistRevision = exports.createPlaylistRevision = exports.setPlaylistArchivedStatus = exports.listPlaylists = exports.getPlaylist = exports.updatePlaylist = exports.createPlaylist = exports.getDesignRevision = exports.listDesignRevisions = exports.createDesignRevision = exports.seedStarterTemplates = exports.setTemplateArchivedStatus = exports.instantiateTemplate = exports.createTemplate = exports.listTemplates = exports.convertDesignOrientation = exports.listDesigns = exports.setDesignArchivedStatus = exports.duplicateDesign = exports.updateDesign = exports.getDesign = exports.createDesign = exports.cleanupExpiredUploads = exports.listMediaAssets = exports.setMediaArchivedStatus = exports.updateMediaMetadata = exports.getMediaPreviewUrl = exports.finalizeMediaUpload = exports.initiateMediaUpload = exports.setDepartmentStatus = exports.updateDepartment = exports.createDepartment = exports.requestPasswordReset = exports.triggerPasswordReset = exports.setUserActiveStatus = exports.updateUser = exports.provisionUser = exports.ensureGeneralProject = exports.apiHealth = exports.healthCheck = void 0;
+exports.reportDeviceShutdown = exports.discardDisplayPreview = exports.getDisplayPreviewUrl = exports.uploadDevicePreview = exports.expireStaleOperationsScheduled = exports.retryDisplayOperation = exports.cancelDisplayOperation = exports.reportDeviceOperation = exports.renewOperationLease = exports.claimDeviceOperation = exports.listDisplayOperations = exports.requestDisplayOperation = exports.retryPublicationTarget = exports.getPublicationRolloutProgress = exports.convertPlannedToRegistered = exports.updatePlannedInstallation = exports.createPlannedInstallation = exports.listPlannedInstallations = exports.finalizeCommissioning = exports.updateCommissioningCheck = exports.getCommissioningChecklist = exports.executeBulkAssignDisplays = exports.preflightBulkAssignDisplays = exports.executeBulkDisplayImport = exports.preflightBulkDisplayImport = exports.getDisplay = exports.listDisplays = exports.reportDeviceHeartbeat = exports.reportDeviceDelivery = exports.getDevicePublicationManifest = exports.getDevicePublication = exports.deviceSignIn = exports.redeemPairingCode = exports.listUserAssignments = exports.unassignDisplayUser = exports.assignDisplayUser = exports.generateDisplayPairingCode = exports.resetEnrollment = exports.setDisplayLifecycle = exports.updateDisplay = exports.registerDisplay = exports.setDisplayGroupStatus = exports.updateDisplayGroup = exports.createDisplayGroup = exports.updateSite = exports.createSite = exports.evaluateSchedulePreview = exports.setUserDirectPublishPermission = exports.rollbackPublication = exports.preparePublication = void 0;
+exports.sendTestEmail = exports.ALLOWED_PROJECT_CREATOR_ROLES = exports.moveAssetProject = exports.listProjectMembers = exports.updateProjectMemberRole = exports.removeProjectMember = exports.addProjectMember = exports.listProjects = exports.archiveProject = exports.updateProject = exports.createProject = void 0;
 const https_1 = require("firebase-functions/v2/https");
 const admin = __importStar(require("firebase-admin"));
 const firestore_1 = require("firebase-admin/firestore");
 const crypto = __importStar(require("node:crypto"));
+const emailService_js_1 = require("./emailService.js");
 // Initialize Firebase Admin SDK once
 if (admin.apps.length === 0) {
     admin.initializeApp();
@@ -353,6 +354,27 @@ exports.provisionUser = (0, https_1.onCall)({ cors: true, region: REGION }, asyn
         catch (linkErr) {
             console.warn('[Aura DIMS] Could not generate password reset link:', linkErr);
         }
+        // Dispatch Welcome Email via Brevo
+        try {
+            let deptName;
+            if (finalDepartmentId) {
+                const dSnap = await db.collection('departments').doc(finalDepartmentId).get();
+                if (dSnap.exists) {
+                    deptName = dSnap.data()?.name;
+                }
+            }
+            await (0, emailService_js_1.sendUserWelcomeEmail)({
+                toEmail: cleanEmail,
+                displayName: cleanName,
+                role,
+                departmentName: deptName,
+                setupLink,
+                temporaryPassword: temporaryPassword || undefined,
+            });
+        }
+        catch (emailErr) {
+            console.warn('[Aura DIMS] Could not dispatch welcome email via Brevo:', emailErr);
+        }
         // Record Audit Event
         await writeAuditLog({
             actorId: caller.uid,
@@ -645,6 +667,22 @@ exports.triggerPasswordReset = (0, https_1.onCall)({ cors: true, region: REGION 
     }
     const cleanEmail = email.trim().toLowerCase();
     const link = await admin.auth().generatePasswordResetLink(cleanEmail);
+    // Dispatch Password Reset Email via Brevo
+    try {
+        let targetDisplayName;
+        const uSnap = await db.collection('users').where('email', '==', cleanEmail).limit(1).get();
+        if (!uSnap.empty) {
+            targetDisplayName = uSnap.docs[0].data().displayName;
+        }
+        await (0, emailService_js_1.sendPasswordResetEmail)({
+            toEmail: cleanEmail,
+            displayName: targetDisplayName,
+            resetLink: link,
+        });
+    }
+    catch (emailErr) {
+        console.warn('[Aura DIMS] Could not dispatch password reset email via Brevo:', emailErr);
+    }
     await writeAuditLog({
         actorId: caller.uid,
         action: 'user.password_reset_triggered',
@@ -656,6 +694,46 @@ exports.triggerPasswordReset = (0, https_1.onCall)({ cors: true, region: REGION 
         success: true,
         message: 'Password reset link generated successfully.',
         resetLink: link,
+    };
+});
+/**
+ * Public self-service password reset request from the login screen ("Forgot password?").
+ * Sends an email via Brevo if an account matches the email, preventing user enumeration.
+ */
+exports.requestPasswordReset = (0, https_1.onCall)({ cors: true, region: REGION }, async (request) => {
+    const { email } = request.data || {};
+    const genericSuccess = 'If an account matches this email, instructions to reset your password have been sent. Please check your inbox and spam folder.';
+    if (!email || typeof email !== 'string' || !email.includes('@')) {
+        return { success: true, message: genericSuccess };
+    }
+    const cleanEmail = email.trim().toLowerCase();
+    try {
+        const link = await admin.auth().generatePasswordResetLink(cleanEmail);
+        let targetDisplayName;
+        const uSnap = await db.collection('users').where('email', '==', cleanEmail).limit(1).get();
+        if (!uSnap.empty) {
+            targetDisplayName = uSnap.docs[0].data().displayName;
+        }
+        await (0, emailService_js_1.sendPasswordResetEmail)({
+            toEmail: cleanEmail,
+            displayName: targetDisplayName,
+            resetLink: link,
+        });
+        await writeAuditLog({
+            actorId: 'system',
+            action: 'user.public_password_reset_requested',
+            targetId: cleanEmail,
+            targetType: 'user',
+            metadata: { requestedEmail: cleanEmail },
+        });
+    }
+    catch (err) {
+        // Do not reveal if the account exists or failed internally (prevent user enumeration)
+        console.warn('[Aura DIMS] Public password reset notice:', err?.message || err);
+    }
+    return {
+        success: true,
+        message: genericSuccess,
     };
 });
 // ==============================================================================
@@ -919,4 +997,21 @@ Object.defineProperty(exports, "updateProjectMemberRole", { enumerable: true, ge
 Object.defineProperty(exports, "listProjectMembers", { enumerable: true, get: function () { return projectsAdmin_3.listProjectMembers; } });
 Object.defineProperty(exports, "moveAssetProject", { enumerable: true, get: function () { return projectsAdmin_3.moveAssetProject; } });
 Object.defineProperty(exports, "ALLOWED_PROJECT_CREATOR_ROLES", { enumerable: true, get: function () { return projectsAdmin_3.ALLOWED_PROJECT_CREATOR_ROLES; } });
+/**
+ * Admin utility to test Brevo transactional email delivery.
+ */
+exports.sendTestEmail = (0, https_1.onCall)({ cors: true, region: REGION }, async (request) => {
+    await assertAdminCaller(request.auth);
+    const { toEmail, subject } = request.data;
+    if (!toEmail || !toEmail.includes('@')) {
+        throw new https_1.HttpsError('invalid-argument', 'Valid recipient email is required.');
+    }
+    const { sendBrevoEmail } = await import('./emailService.js');
+    const result = await sendBrevoEmail({
+        to: [{ email: toEmail.trim().toLowerCase() }],
+        subject: subject || 'Aura DIMS - Brevo Email Delivery Test',
+        htmlContent: '<p>This is a test notification confirming that Brevo email delivery is active on Aura DIMS.</p>',
+    });
+    return result;
+});
 //# sourceMappingURL=index.js.map

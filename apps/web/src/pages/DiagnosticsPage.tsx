@@ -10,13 +10,53 @@ import {
   Database,
   Lock,
   HardDrive,
+  Mail,
+  Send,
+  Loader2,
 } from 'lucide-react';
 import { checkDiagnostics, EMULATOR_CONFIG, type DiagnosticsResult } from '@/lib/firebase';
+import { api } from '@/lib/api';
 
 export const DiagnosticsPage: React.FC = () => {
   const [result, setResult] = useState<DiagnosticsResult | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+
+  // Brevo Email Test State
+  const [testEmail, setTestEmail] = useState<string>('info@aurainteract.com');
+  const [sendingEmail, setSendingEmail] = useState<boolean>(false);
+  const [emailResult, setEmailResult] = useState<{ success: boolean; msg: string } | null>(null);
+
+  const handleSendTestEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!testEmail || !testEmail.includes('@')) return;
+    setSendingEmail(true);
+    setEmailResult(null);
+    try {
+      const res = await api.sendTestEmail({
+        toEmail: testEmail.trim(),
+        subject: 'Aura DIMS - Brevo Diagnostics Test',
+      });
+      if (res.success) {
+        setEmailResult({
+          success: true,
+          msg: `Email successfully dispatched! Message ID: ${res.messageId || 'Delivered'}`,
+        });
+      } else {
+        setEmailResult({
+          success: false,
+          msg: `Dispatch failed: ${res.error || 'Unknown error'}`,
+        });
+      }
+    } catch (err: any) {
+      setEmailResult({
+        success: false,
+        msg: `Failed to trigger test email: ${err?.message || err}`,
+      });
+    } finally {
+      setSendingEmail(false);
+    }
+  };
 
   const runTests = async () => {
     setLoading(true);
@@ -190,6 +230,58 @@ export const DiagnosticsPage: React.FC = () => {
             </div>
           </div>
         </div>
+      </div>
+
+      {/* Brevo Email Delivery Probe */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+            <Mail className="h-4 w-4 text-teal-600" />
+            <span>Brevo Transactional Email Service Probe</span>
+          </h2>
+          <span className="text-[11px] font-mono text-teal-700 bg-teal-50 px-2.5 py-0.5 rounded-full border border-teal-200">
+            info@aurainteract.com
+          </span>
+        </div>
+        <p className="text-xs text-slate-600 leading-relaxed">
+          Verify transactional email delivery through Brevo REST API. Sends a test notification to verify SMTP routing and deliverability.
+        </p>
+
+        <form onSubmit={handleSendTestEmail} className="flex flex-col sm:flex-row gap-2.5 pt-1">
+          <input
+            type="email"
+            value={testEmail}
+            onChange={(e) => setTestEmail(e.target.value)}
+            placeholder="Recipient email address (e.g. info@aurainteract.com)"
+            required
+            className="flex-1 px-3.5 py-2 text-xs border border-slate-200 rounded-xl focus:border-teal-500 focus:outline-hidden bg-slate-50/50"
+          />
+          <button
+            type="submit"
+            disabled={sendingEmail || !testEmail}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-xl bg-teal-600 text-white hover:bg-teal-700 transition-colors disabled:opacity-50 shadow-xs"
+          >
+            {sendingEmail ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+            <span>{sendingEmail ? 'Sending...' : 'Send Test Email'}</span>
+          </button>
+        </form>
+
+        {emailResult && (
+          <div
+            className={`p-3 rounded-xl border text-xs flex items-center gap-2 ${
+              emailResult.success
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-rose-50 border-rose-200 text-rose-800'
+            }`}
+          >
+            {emailResult.success ? (
+              <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+            ) : (
+              <XCircle className="h-4 w-4 text-rose-600 shrink-0" />
+            )}
+            <span>{emailResult.msg}</span>
+          </div>
+        )}
       </div>
 
       {/* Security Rules Status */}
