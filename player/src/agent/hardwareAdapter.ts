@@ -218,16 +218,24 @@ export class HardwareAdapter {
    * Discovers versioned capabilities supported by the current digital display environment.
    */
   public getCapabilities(): DeviceCapabilities {
+    const grimPath = findExecutableOnPath('grim');
     const scrotPath = findExecutableOnPath('scrot');
+    const isAuraKiosk = fs.existsSync('/usr/local/sbin/kiosk-mode');
+    const hasWaylandDisplay =
+      Boolean(process.env.WAYLAND_DISPLAY) ||
+      fs.existsSync('/run/user/1000/wayland-0') ||
+      fs.existsSync('/tmp/wayland-0') ||
+      isAuraKiosk;
     const hasX11Display =
       Boolean(process.env.DISPLAY) || fs.existsSync('/tmp/.X11-unix/X0');
 
     const canCapturePreview = Boolean(
-      this.overrides.capturePreviewFn || (os.platform() === 'linux' && scrotPath && hasX11Display)
+      this.overrides.capturePreviewFn ||
+        (os.platform() === 'linux' && ((grimPath && hasWaylandDisplay) || (scrotPath && hasX11Display) || Boolean(grimPath)))
     );
     const capturePreviewReason = canCapturePreview
       ? null
-      : 'X11 display (:0) or scrot capture utility is not available on this digital display host.';
+      : 'Wayland display (grim) or X11 display (scrot) capture utility is not available on this digital display host.';
 
     let canReboot = false;
     let rebootReason: string | null =
@@ -308,9 +316,10 @@ export class HardwareAdapter {
       return this.overrides.capturePreviewFn();
     }
 
+    const grimPath = findExecutableOnPath('grim');
     const scrotPath = findExecutableOnPath('scrot');
-    if (!scrotPath) {
-      throw new Error('scrot executable not found on PATH for digital display preview capture.');
+    if (!grimPath && !scrotPath) {
+      throw new Error('Neither grim nor scrot executable found on PATH for digital display preview capture.');
     }
 
     const tempFile = path.join(
@@ -319,13 +328,26 @@ export class HardwareAdapter {
     );
 
     try {
-      await execFileAsync(scrotPath, ['-z', '-q', '60', '-o', tempFile], {
-        timeout: 8_000,
-        env: {
-          ...process.env,
-          DISPLAY: process.env.DISPLAY || ':0',
-        },
-      });
+      if (grimPath) {
+        // Wayland capture with grim (Aura Kiosk OS)
+        await execFileAsync(grimPath, ['-t', 'jpeg', '-q', '60', tempFile], {
+          timeout: 8_000,
+          env: {
+            ...process.env,
+            WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY || 'wayland-0',
+            XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || '/run/user/1000',
+          },
+        });
+      } else if (scrotPath) {
+        // X11 capture with scrot (legacy)
+        await execFileAsync(scrotPath, ['-z', '-q', '60', '-o', tempFile], {
+          timeout: 8_000,
+          env: {
+            ...process.env,
+            DISPLAY: process.env.DISPLAY || ':0',
+          },
+        });
+      }
 
       if (!fs.existsSync(tempFile)) {
         throw new Error('Preview capture completed without producing an output image.');

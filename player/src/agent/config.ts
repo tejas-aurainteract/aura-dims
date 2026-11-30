@@ -7,6 +7,7 @@
  */
 
 import * as path from 'node:path';
+import * as fs from 'node:fs';
 
 export type PlayerTransportMode = 'emulator' | 'cloud';
 
@@ -105,8 +106,11 @@ export function validatePlayerConfig(config: PlayerConfig): void {
 }
 
 export function loadConfig(overrides?: Partial<PlayerConfig>): PlayerConfig {
-  const baseDir =
-    overrides?.dataDir || process.env.AURA_DATA_DIR || path.resolve(process.cwd(), 'player/data');
+  let defaultDataDir = path.resolve(process.cwd(), 'player/data');
+  if (fs.existsSync('/data/app') || fs.existsSync('/usr/local/sbin/kiosk-mode')) {
+    defaultDataDir = '/data/app/aura-dims';
+  }
+  const baseDir = overrides?.dataDir || process.env.AURA_DATA_DIR || defaultDataDir;
   const port = overrides?.port || Number(process.env.AURA_PLAYER_PORT || '8090');
 
   const rawMode: PlayerTransportMode = (
