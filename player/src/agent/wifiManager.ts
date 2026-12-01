@@ -504,9 +504,9 @@ export class WifiManager {
         `sudo iw dev "${this.wifiInterface}" set power_save off 2>/dev/null`
       ).catch(() => {});
 
-      // 3. Ensure dnsmasq provides wildcard DNS + Default Gateway (Option 3) + DNS (Option 6) + RFC 8910 Captive Portal URI (Option 114)
+      // 3. Ensure dnsmasq provides wildcard DNS + Default Gateway (Option 3) + DNS (Option 6) + RFC 8910 Captive Portal API URI (Option 114)
       await this.execCommand(
-        `printf 'address=/#/10.42.0.1\\ndhcp-option=3,10.42.0.1\\ndhcp-option=6,10.42.0.1\\ndhcp-option=114,http://10.42.0.1/setup\\n' | sudo tee /etc/NetworkManager/dnsmasq-shared.d/captive.conf >/dev/null 2>&1 || true`
+        `printf 'address=/#/10.42.0.1\\ndhcp-option=3,10.42.0.1\\ndhcp-option=6,10.42.0.1\\ndhcp-option=114,http://10.42.0.1/captive-portal-api\\n' | sudo tee /etc/NetworkManager/dnsmasq-shared.d/captive.conf >/dev/null 2>&1 || true`
       ).catch(() => {});
 
       // 4. Clean up any conflicting legacy profile names

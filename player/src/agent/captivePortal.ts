@@ -71,10 +71,26 @@ export class CaptivePortalServer {
     if (this.isRunning) return this.activePort;
 
     return new Promise((resolve) => {
+      let attemptedSysctlUnlock = false;
+
       const tryPort = (port: number) => {
         const srv = http.createServer((req, res) => this.handleRequest(req, res));
 
         srv.on('error', (err: any) => {
+          if (err.code === 'EACCES' && port === 80 && !attemptedSysctlUnlock) {
+            attemptedSysctlUnlock = true;
+            this.logger.warn(
+              `[CaptivePortal] Port 80 returned EACCES. Attempting to unlock unprivileged port 80 via sysctl and retrying...`
+            );
+            child_process.exec(
+              'sudo /sbin/sysctl -w net.ipv4.ip_unprivileged_port_start=80 2>/dev/null || sudo sysctl -w net.ipv4.ip_unprivileged_port_start=80 2>/dev/null || true',
+              () => {
+                tryPort(80);
+              }
+            );
+            return;
+          }
+
           if (err.code === 'EACCES' || err.code === 'EADDRINUSE') {
             if (port === 80) {
               this.logger.warn(
@@ -141,6 +157,24 @@ export class CaptivePortalServer {
       return;
     }
 
+    // 0. RFC 8910 Captive Portal API (DHCP Option 114 for modern Android 11+ & iOS 14+)
+    if (pathname === '/captive-portal-api') {
+      this.logger.info(
+        `[CaptivePortal] Served RFC 8910 Captive Portal API JSON (user-portal-url: ${portalSetupUrl}).`
+      );
+      res.writeHead(200, {
+        'Content-Type': 'application/captive+json',
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+      });
+      res.end(
+        JSON.stringify({
+          captive: true,
+          'user-portal-url': portalSetupUrl,
+        })
+      );
+      return;
+    }
+
     // 1. Operating System Captive Portal Traps
     //    Look closely at how Android / iOS / Windows captive portal detection works:
     //    - When a phone connects to Aura-4EFE, Android's NetworkMonitor requests
@@ -157,9 +191,11 @@ export class CaptivePortalServer {
       pathname === '/generate_204' ||
       pathname === '/gen_204' ||
       pathname === '/hotspot-detect.html' ||
+      pathname === '/library/test/success.html' ||
       pathname === '/canonical.html' ||
       pathname === '/connecttest.txt' ||
       pathname === '/ncsi.txt' ||
+      pathname === '/redirect' ||
       pathname === '/success.txt' ||
       pathname === '/mobile/status.php';
 
