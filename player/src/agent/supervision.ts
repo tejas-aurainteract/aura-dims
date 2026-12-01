@@ -47,6 +47,7 @@ export class Supervisor {
   private wifiTimer: NodeJS.Timeout | null = null;
   private consecutiveOfflineChecks = 0;
   private isRunning = false;
+  private unpairingInProgress = false;
 
   constructor(
     config: PlayerConfig,
@@ -65,7 +66,8 @@ export class Supervisor {
     this.syncEngine = syncEngine;
     this.server = server;
     this.hardwareAdapter = hardwareAdapter || new HardwareAdapter(config, logger);
-    this.wifiManager = wifiManager || new WifiManager(logger);
+    this.wifiManager =
+      wifiManager || new WifiManager(logger, { credentialsDir: config.credentialsDir });
     this.pendingEnrollmentStore =
       pendingEnrollmentStore || new PendingEnrollmentStore(config.credentialsDir, logger);
     this.server.setPendingEnrollmentStore(this.pendingEnrollmentStore);
@@ -80,7 +82,16 @@ export class Supervisor {
         hardwareAdapter: this.hardwareAdapter,
         wifiManager: this.wifiManager,
         onRefreshRenderer: () => this.server.triggerRendererRefresh(),
+        onUnpairRequested: (reason) => this.performLocalUnpair(reason),
       });
+
+    // Self-healing: if Aura DIMS cloud rejects this digital display with 403 Revoked,
+    // automatically clear credentials, stop playback, and open AP onboarding mode.
+    this.identity.setRevocationHandler((reason) => {
+      this.performLocalUnpair(`Cloud credential revocation detected: ${reason}`).catch((err: any) => {
+        this.logger.error('[Supervisor] Error during revocation auto-unpair:', err?.message || err);
+      });
+    });
 
     this.enrollmentWorker = new EnrollmentWorker({
       store: this.pendingEnrollmentStore,
@@ -143,6 +154,46 @@ export class Supervisor {
 
   public getOperationsAgent(): OperationsAgent {
     return this.operationsAgent;
+  }
+
+  /**
+   * Executes full local unpair cleanup on the digital display:
+   * - Detaches realtime Firestore operations stream
+   * - Clears stored device credentials and pending enrollment
+   * - Clears active & previous playback pointers (stops displaying old signage)
+   * - Starts AP Mode + Captive Portal (port 80)
+   * - Refreshes local renderer so the Mobile Setup Ready QR view appears immediately
+   */
+  public async performLocalUnpair(reason: string): Promise<void> {
+    if (this.unpairingInProgress) {
+      this.logger.info('[Supervisor] Local unpair already in progress; ignoring duplicate trigger.');
+      return;
+    }
+    this.unpairingInProgress = true;
+    try {
+      this.logger.warn(`[Supervisor] Executing local unpair on digital display (${reason})...`);
+      this.operationsAgent.stopRealtimeListener();
+      this.identity.clearCredentials();
+      this.pendingEnrollmentStore.clear();
+      this.syncEngine.clearActivePlayback();
+
+      await this.wifiManager.startApMode();
+      await this.captivePortal.start(80);
+      this.server.setApModeState(
+        true,
+        this.wifiManager.getApSsid(),
+        this.wifiManager.getApPassword()
+      );
+      this.server.triggerRendererRefresh();
+      this.logger.info(
+        `[Supervisor] Local unpair complete. Digital display is now in AP onboarding mode (SSID: "${this.wifiManager.getApSsid()}").`
+      );
+    } catch (err: any) {
+      this.logger.error('[Supervisor] Local unpair encountered error:', err?.message || err);
+      this.server.triggerRendererRefresh();
+    } finally {
+      this.unpairingInProgress = false;
+    }
   }
 
   public start(): void {
@@ -340,14 +391,20 @@ export class Supervisor {
         return;
       }
 
-      // RULE 2: If saved profiles exist, check if ANY are detected in the airwaves
+      // RULE 2: If saved profiles exist, check if ANY are detected in the airwaves (matched by real SSID)
       const scanned = await this.wifiManager.scanNetworks();
       const scannedSsids = new Set(scanned.map((s) => s.ssid));
-      const anySavedInRange = savedProfiles.some((p) => scannedSsids.has(p));
+      const matchingProfiles = savedProfiles.filter((p) => scannedSsids.has(p));
 
-      if (!anySavedInRange) {
+      if (matchingProfiles.length === 0) {
+        if (this.consecutiveOfflineChecks < 2) {
+          this.logger.warn(
+            `[Supervisor] None of the ${savedProfiles.length} saved Wi-Fi profile(s) seen on scan #${this.consecutiveOfflineChecks}. Waiting one cycle before activating AP Mode...`
+          );
+          return;
+        }
         this.logger.warn(
-          `[Supervisor] None of the ${savedProfiles.length} saved Wi-Fi profile(s) detected in airwaves. Instantly activating AP Mode...`
+          `[Supervisor] None of the ${savedProfiles.length} saved Wi-Fi profile(s) detected in airwaves after ${this.consecutiveOfflineChecks} checks. Activating AP Mode...`
         );
         await this.wifiManager.startApMode();
         await this.captivePortal.start(80);
@@ -360,8 +417,31 @@ export class Supervisor {
         return;
       }
 
-      // RULE 3: Saved profiles ARE in the airwaves -> allow up to 2 failed checks for NetworkManager reconnect
+      // RULE 3: Saved profiles ARE in the airwaves -> allow 1 cycle for NetworkManager auto-reconnect,
+      // then actively attempt reconnecting before falling back to AP mode.
       if (this.consecutiveOfflineChecks >= 2) {
+        this.logger.info(
+          `[Supervisor] In-range saved profile(s) detected (${matchingProfiles.join(', ')}). Actively attempting reconnection before AP Mode fallback...`
+        );
+        for (const targetSsid of matchingProfiles) {
+          try {
+            const res = await this.wifiManager.connectNetwork(targetSsid);
+            if (res.success) {
+              this.consecutiveOfflineChecks = 0;
+              this.logger.info(
+                `[Supervisor] Successfully reconnected to saved Wi-Fi "${targetSsid}".`
+              );
+              this.enrollmentWorker.kick(true).catch(() => {});
+              return;
+            }
+          } catch (reconnErr: any) {
+            this.logger.warn(
+              `[Supervisor] Reconnect attempt to "${targetSsid}" failed:`,
+              reconnErr?.message || reconnErr
+            );
+          }
+        }
+
         this.logger.warn(
           `[Supervisor] Reconnection to in-range profiles failed after grace period. Activating AP Mode...`
         );

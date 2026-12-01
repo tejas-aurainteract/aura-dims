@@ -39,6 +39,7 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.getDisplay = exports.listDisplays = exports.reportDeviceHeartbeat = exports.reportDeviceDelivery = exports.getDevicePublicationManifest = exports.getDevicePublication = exports.deviceSignIn = exports.redeemPairingCode = exports.listUserAssignments = exports.unassignDisplayUser = exports.assignDisplayUser = exports.generateDisplayPairingCode = exports.resetEnrollment = exports.setDisplayLifecycle = exports.updateDisplay = exports.registerDisplay = exports.setDisplayGroupStatus = exports.updateDisplayGroup = exports.createDisplayGroup = exports.setSiteStatus = exports.updateSite = exports.createSite = void 0;
+exports.finalizeDisplayUnpair = finalizeDisplayUnpair;
 const https_1 = require("firebase-functions/v2/https");
 const admin = __importStar(require("firebase-admin"));
 const firestore_1 = require("firebase-admin/firestore");
@@ -461,9 +462,11 @@ exports.setDisplayLifecycle = (0, https_1.onCall)(opts, async (request) => {
     await invalidateDeviceIdentity(oldDeviceUid);
     return displayResponse(displayId);
 });
-exports.resetEnrollment = (0, https_1.onCall)(opts, async (request) => {
-    const caller = await (0, common_js_1.assertAdminCaller)(request.auth);
-    const displayId = (0, common_js_1.requireId)(request.data?.displayId, 'Display ID');
+/**
+ * Atomically revokes device credentials on the cloud and transitions the digital display
+ * back to `pending_enrollment`. Used by both `resetEnrollment` and confirmed `UNPAIR` operations.
+ */
+async function finalizeDisplayUnpair(displayId, actorId, auditMetadata = {}) {
     const ref = common_js_1.db.collection(displayModel_js_1.COL.displays).doc(displayId);
     const secretRef = common_js_1.db.collection(displayModel_js_1.COL.secrets).doc(displayId);
     let oldDeviceUid = null;
@@ -495,7 +498,7 @@ exports.resetEnrollment = (0, https_1.onCall)(opts, async (request) => {
             updatedAt: firestore_1.FieldValue.serverTimestamp(),
         });
         tx.create(common_js_1.db.collection('auditEvents').doc(), (0, common_js_1.buildAuditRecord)({
-            actorId: caller.uid,
+            actorId,
             action: 'display.reset_enrollment',
             targetId: displayId,
             targetType: 'display',
@@ -507,9 +510,15 @@ exports.resetEnrollment = (0, https_1.onCall)(opts, async (request) => {
                 hadDeviceIdentity: !!oldDeviceUid,
             },
             newState: { lifecycle: 'pending_enrollment' },
+            metadata: auditMetadata,
         }));
     });
     await invalidateDeviceIdentity(oldDeviceUid);
+}
+exports.resetEnrollment = (0, https_1.onCall)(opts, async (request) => {
+    const caller = await (0, common_js_1.assertAdminCaller)(request.auth);
+    const displayId = (0, common_js_1.requireId)(request.data?.displayId, 'Display ID');
+    await finalizeDisplayUnpair(displayId, caller.uid, { mode: 'direct_reset_enrollment' });
     return displayResponse(displayId);
 });
 exports.generateDisplayPairingCode = (0, https_1.onCall)(opts, async (request) => {

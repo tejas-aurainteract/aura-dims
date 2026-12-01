@@ -363,6 +363,7 @@ export const DeviceMaintenanceModal: React.FC<DeviceMaintenanceModalProps> = ({
         EXEC_COMMAND: 'Command Execution',
         SCAN_WIFI: 'Wi-Fi Network Scan',
         CONNECT_WIFI: 'Connect to Wi-Fi',
+        UNPAIR: 'Unpair Digital Display',
       };
 
       setBannerSuccess(

@@ -62,6 +62,7 @@ const scheduler_1 = require("firebase-functions/v2/scheduler");
 const common_js_1 = require("./common.js");
 const credentials_js_1 = require("./credentials.js");
 const displayModel_js_1 = require("./displayModel.js");
+const fleetAdmin_js_1 = require("./fleetAdmin.js");
 const operational_js_1 = require("./operational.js");
 const opts = { region: 'asia-south1', cors: true };
 const ALLOWED_OPERATION_TYPES = new Set([
@@ -75,6 +76,7 @@ const ALLOWED_OPERATION_TYPES = new Set([
     'EXEC_COMMAND',
     'SCAN_WIFI',
     'CONNECT_WIFI',
+    'UNPAIR',
 ]);
 exports.ALLOWED_DIAGNOSTIC_ACTIONS = new Set([
     'SYSTEM_INFO',
@@ -97,6 +99,7 @@ exports.OPERATION_MAX_RUNTIME_SECONDS = {
     EXEC_COMMAND: 30,
     SCAN_WIFI: 30,
     CONNECT_WIFI: 60,
+    UNPAIR: 30,
 };
 const ACTIVE_OPERATION_STATES = new Set([
     'queued',
@@ -208,7 +211,7 @@ function sanitizeCapabilities(raw) {
         restartPlayerReason: strOrNull(raw.restartPlayerReason),
         runDiagnostics: Boolean(raw.runDiagnostics),
         runDiagnosticsReason: strOrNull(raw.runDiagnosticsReason),
-        supportedOperationTypes: strArray(raw.supportedOperationTypes, 10, new Set(['SYNC_NOW', 'REFRESH_RENDERER', 'CAPTURE_PREVIEW', 'SAFE_CLEANUP_CACHE', 'REBOOT', 'RESTART_PLAYER', 'RUN_DIAGNOSTICS'])),
+        supportedOperationTypes: strArray(raw.supportedOperationTypes, 12, new Set(['SYNC_NOW', 'REFRESH_RENDERER', 'CAPTURE_PREVIEW', 'SAFE_CLEANUP_CACHE', 'REBOOT', 'RESTART_PLAYER', 'RUN_DIAGNOSTICS', 'EXEC_COMMAND', 'SCAN_WIFI', 'CONNECT_WIFI', 'UNPAIR'])),
     };
 }
 /**
@@ -418,11 +421,14 @@ exports.requestDisplayOperation = (0, https_1.onCall)(opts, async (request) => {
             throw new https_1.HttpsError('invalid-argument', `Invalid or missing diagnostic action: "${action}". Allowed: ${Array.from(exports.ALLOWED_DIAGNOSTIC_ACTIONS).join(', ')}.`);
         }
     }
-    // EXEC_COMMAND, REBOOT and RESTART_PLAYER require Admin permission
-    if (rawType === 'EXEC_COMMAND' || rawType === 'REBOOT' || rawType === 'RESTART_PLAYER') {
+    // EXEC_COMMAND, REBOOT, RESTART_PLAYER, and UNPAIR require Admin permission
+    if (rawType === 'EXEC_COMMAND' || rawType === 'REBOOT' || rawType === 'RESTART_PLAYER' || rawType === 'UNPAIR') {
         await (0, common_js_1.assertAdminCaller)(request.auth);
         if (rawType === 'REBOOT' && request.data?.confirmed !== true) {
             throw new https_1.HttpsError('invalid-argument', 'Explicit confirmation (confirmed: true) is required before requesting a digital display reboot.');
+        }
+        if (rawType === 'UNPAIR' && request.data?.confirmed !== true) {
+            throw new https_1.HttpsError('invalid-argument', 'Explicit confirmation (confirmed: true) is required before unpairing a digital display.');
         }
         if (rawType === 'EXEC_COMMAND' && (!request.data?.command || !String(request.data.command).trim())) {
             throw new https_1.HttpsError('invalid-argument', 'A command string is required for EXEC_COMMAND operations.');
@@ -443,6 +449,13 @@ exports.requestDisplayOperation = (0, https_1.onCall)(opts, async (request) => {
     const displayData = displaySnap.data();
     if (displayData.lifecycle !== 'active') {
         throw new https_1.HttpsError('failed-precondition', `Operations can only be requested for active digital displays (current status: ${displayData.lifecycle}).`);
+    }
+    // Confirmed online unpair strictly requires the digital display to be currently online
+    if (rawType === 'UNPAIR') {
+        const connectivity = (0, operational_js_1.deriveConnectivity)((0, common_js_1.toMillis)(displayData.lastHeartbeatAt), Date.now(), (0, operational_js_1.getConfig)().onlineWindowSeconds);
+        if (connectivity !== 'online') {
+            throw new https_1.HttpsError('failed-precondition', `Digital display "${displayData.name}" must be online to unpair. Please ensure it is powered on and connected to the internet.`);
+        }
     }
     // Check advertised device capabilities & player version
     const reportedCaps = displayData.reported?.capabilities;
@@ -478,7 +491,11 @@ exports.requestDisplayOperation = (0, https_1.onCall)(opts, async (request) => {
     await (0, credentials_js_1.recordRateLimitHit)(rateKey, cfg.operationRequestWindowSeconds, cfg.operationRequestLimit);
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
-    const ttlSeconds = rawType === 'REBOOT' ? cfg.operationRebootTtlSeconds : cfg.operationDefaultTtlSeconds;
+    const ttlSeconds = rawType === 'UNPAIR'
+        ? 45
+        : rawType === 'REBOOT'
+            ? cfg.operationRebootTtlSeconds
+            : cfg.operationDefaultTtlSeconds;
     const expiresAtIso = new Date(nowMs + ttlSeconds * 1000).toISOString();
     const idempotencyKey = request.data?.idempotencyKey
         ? String(request.data.idempotencyKey).trim().slice(0, 128)
@@ -517,7 +534,7 @@ exports.requestDisplayOperation = (0, https_1.onCall)(opts, async (request) => {
             }
         }
         const operationId = crypto.randomUUID();
-        const isNonIdempotent = rawType === 'REBOOT' || rawType === 'RESTART_PLAYER' || rawType === 'RUN_DIAGNOSTICS' || rawType === 'EXEC_COMMAND';
+        const isNonIdempotent = rawType === 'REBOOT' || rawType === 'RESTART_PLAYER' || rawType === 'RUN_DIAGNOSTICS' || rawType === 'EXEC_COMMAND' || rawType === 'UNPAIR';
         const newOp = {
             id: operationId,
             displayId,
@@ -680,7 +697,7 @@ exports.claimDeviceOperation = (0, https_1.onCall)(opts, async (request) => {
                     return null;
                 }
                 // Lease expired: destructive operations (REBOOT) never auto-retry
-                if (op.type === 'REBOOT' || op.attemptCount >= op.maxAttempts) {
+                if (op.type === 'REBOOT' || op.type === 'UNPAIR' || op.attemptCount >= op.maxAttempts) {
                     tx.update(doc.ref, {
                         state: 'failed',
                         errorCode: 'CLAIM_LEASE_EXPIRED',
@@ -935,6 +952,15 @@ exports.reportDeviceOperation = (0, https_1.onCall)(opts, async (request) => {
         }
         return updated;
     });
+    // Two-phase confirmed unpair: ONLY finalize cloud unpair & revoke credentials
+    // AFTER the digital display has explicitly confirmed receipt of the UNPAIR command.
+    if (updatedOp.type === 'UNPAIR' && updatedOp.state === 'succeeded') {
+        await (0, fleetAdmin_js_1.finalizeDisplayUnpair)(displayId, updatedOp.requestedBy, {
+            operationId: updatedOp.id,
+            confirmedByDeviceUid: deviceUid,
+            mode: 'confirmed_online_unpair',
+        });
+    }
     return {
         operation: updatedOp,
         serverReceivedAt: nowIso,
@@ -1283,6 +1309,9 @@ exports.retryDisplayOperation = (0, https_1.onCall)(opts, async (request) => {
         throw new https_1.HttpsError('not-found', 'Original operation not found.');
     }
     const original = originalSnap.data();
+    if (original.type === 'UNPAIR') {
+        throw new https_1.HttpsError('failed-precondition', 'Unpair operations must be requested explicitly from the digital display controls.');
+    }
     const terminalStates = new Set(['failed', 'expired', 'cancelled']);
     if (!terminalStates.has(original.state)) {
         throw new https_1.HttpsError('failed-precondition', `Cannot retry operation in active state "${original.state}".`);

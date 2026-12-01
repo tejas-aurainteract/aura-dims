@@ -159,6 +159,30 @@ export class SyncEngine {
     }
   }
 
+  /**
+   * Clears active and previous publication pointers and resets in-memory sync state.
+   * Invoked when a digital display is unpaired or its credentials are revoked.
+   */
+  public clearActivePlayback(): void {
+    for (const ptrPath of [this.activePointerPath, this.previousPointerPath]) {
+      try {
+        if (fs.existsSync(ptrPath)) {
+          fs.unlinkSync(ptrPath);
+        }
+      } catch (err) {
+        this.logger.warn(`Failed to remove playback pointer ${ptrPath}:`, err);
+      }
+    }
+    this.activePublicationId = null;
+    this.desiredPublicationId = null;
+    this.downloadingPublicationId = null;
+    this.readyPublicationId = null;
+    this.currentStage = 'idle';
+    this.lastError = null;
+    this.assetProgressMap.clear();
+    this.logger.info('Cleared active and previous playback pointers for digital display reset.');
+  }
+
   public loadActiveManifest(): DetailedPublicationManifest | null {
     const active = this.getActivePackage();
     if (!active || !fs.existsSync(active.manifestPath)) return null;

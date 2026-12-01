@@ -171,6 +171,7 @@ export const DisplayDetailsDrawer: React.FC<DisplayDetailsDrawerProps> = ({
         EXEC_COMMAND: 'Command Execution',
         SCAN_WIFI: 'Wi-Fi Network Scan',
         CONNECT_WIFI: 'Connect to Wi-Fi',
+        UNPAIR: 'Unpair Digital Display',
       };
 
       setBannerSuccess(

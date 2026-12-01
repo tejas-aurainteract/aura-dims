@@ -269,10 +269,14 @@ export class PlayerTransport {
       const lowerMsg = errorMessage.toLowerCase();
       const isRevoked =
         (res.status === 403 || firebaseCode === 'PERMISSION_DENIED') &&
+        !lowerMsg.includes('suspended') &&
         (lowerMsg.includes('revoked') ||
           lowerMsg.includes('invalid device credential') ||
+          lowerMsg.includes('device identity does not match') ||
+          lowerMsg.includes('pending_enrollment') ||
           lowerMsg.includes('not enrolled') ||
-          lowerMsg.includes('retired'));
+          lowerMsg.includes('retired') ||
+          lowerMsg.includes('user_disabled'));
 
       const isAuthError =
         res.status === 401 ||

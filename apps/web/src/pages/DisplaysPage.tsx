@@ -38,7 +38,7 @@ import {
   Wifi,
   Unlink,
 } from 'lucide-react';
-import { collection, onSnapshot, getDocs, query, where, type Query } from 'firebase/firestore';
+import { collection, doc, onSnapshot, getDocs, query, where, type Query } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { useAuth } from '@/contexts/AuthContext';
 import { api } from '@/lib/api';
@@ -540,8 +540,70 @@ export const DisplaysPage: React.FC = () => {
     return { total, online, offline, activePlayback, versionLag };
   }, [displays]);
 
+  // Two-phase confirmed online unpair: sends UNPAIR instruction, waits for device ACK,
+  // and cloud finalizes unpair only after the digital display confirms receipt.
+  const executeConfirmedOnlineUnpair = async (display: DisplayView): Promise<void> => {
+    const res = await api.requestDisplayOperation({
+      displayId: display.id,
+      type: 'UNPAIR',
+      confirmed: true,
+      reason: 'Admin requested confirmed online unpair from Aura DIMS dashboard.',
+    });
+    const opId = res.operation.id;
+
+    if (res.operation.state === 'succeeded') {
+      return;
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const opRef = doc(db, 'displays', display.id, 'operations', opId);
+
+      const finish = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        unsubscribe();
+        if (err) reject(err);
+        else resolve();
+      };
+
+      const timer = setTimeout(() => {
+        api.cancelDisplayOperation({ displayId: display.id, operationId: opId }).catch(() => {});
+        finish(
+          new Error(
+            'Digital display did not confirm the unpair instruction within 25 seconds. Cloud unpair was not executed — please verify the digital display is online and try again.'
+          )
+        );
+      }, 25_000);
+
+      const unsubscribe = onSnapshot(
+        opRef,
+        (snap) => {
+          const data = snap.data();
+          if (!data) return;
+          if (data.state === 'succeeded') {
+            finish();
+          } else if (data.state === 'failed' || data.state === 'expired' || data.state === 'cancelled') {
+            finish(
+              new Error(
+                String(
+                  data.errorMessage ||
+                    `Digital display unpair did not complete (status: ${data.state}).`
+                )
+              )
+            );
+          }
+        },
+        (err) => {
+          finish(new Error(err?.message || 'Lost connection while waiting for digital display confirmation.'));
+        }
+      );
+    });
+  };
+
   // Generate pairing code helper
-  const executeGeneratePairingCode = async (display: DigitalDisplay) => {
+  const executeGeneratePairingCode = async (display: DisplayView) => {
     setPairingModalDisplay(display);
     setPairingLoading(true);
     setPairingCode(null);
@@ -549,7 +611,7 @@ export const DisplaysPage: React.FC = () => {
 
     try {
       if (display.lifecycle !== 'pending_enrollment') {
-        await api.resetEnrollment({ displayId: display.id });
+        await executeConfirmedOnlineUnpair(display);
       }
       const res = await api.generateDisplayPairingCode({ displayId: display.id });
       setPairingCode(res.pairingCode);
@@ -571,22 +633,45 @@ export const DisplaysPage: React.FC = () => {
   };
 
   // Generate pairing code handler with confirmation popup
-  const handleGeneratePairingCode = (display: DigitalDisplay) => {
+  const handleGeneratePairingCode = (display: DisplayView) => {
     if (display.lifecycle === 'active') {
+      if (display.connectivity !== 'online') {
+        setConfirmModal({
+          isOpen: true,
+          title: 'Digital Display Must Be Online',
+          isAlertOnly: true,
+          variant: 'warning',
+          confirmLabel: 'Understood',
+          message: (
+            <div className="space-y-2">
+              <p>
+                Digital display <strong className="font-semibold text-slate-900">{display.name}</strong> is currently offline.
+              </p>
+              <p className="text-xs text-slate-600">
+                To unpair and generate a new pairing code, the digital display must be powered on and online so it can confirm the unpair instruction and reset cleanly into AP setup mode.
+              </p>
+            </div>
+          ),
+          onConfirm: () => setConfirmModal((prev) => ({ ...prev, isOpen: false })),
+        });
+        return;
+      }
+
       setConfirmModal({
         isOpen: true,
-        title: 'Revoke Credentials & Re-Pair?',
+        title: 'Confirm Online Unpair & Re-Pair?',
         variant: 'warning',
-        confirmLabel: 'Revoke & Generate Code',
+        confirmLabel: 'Unpair & Generate Code',
         message: (
           <div className="space-y-2">
             <p>
-              Digital display <strong className="font-semibold text-slate-900">{display.name}</strong> is currently registered and active.
+              Digital display <strong className="font-semibold text-slate-900">{display.name}</strong> is currently registered and online.
             </p>
             <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-800 space-y-1">
-              <p className="font-semibold">Hardware Impact:</p>
-              <p>• Generating a new pairing code will revoke existing device credentials and disconnect the live hardware.</p>
-              <p>• Only proceed if you are replacing the physical hardware or re-enrolling this unit.</p>
+              <p className="font-semibold">Confirmed Unpair Process:</p>
+              <p>• Aura DIMS will first send an unpair instruction to the digital display and wait for confirmation.</p>
+              <p>• Once confirmed, cloud credentials are revoked and a fresh pairing code is generated.</p>
+              <p>• The digital display will stop playback, clear local credentials, and open AP setup mode.</p>
             </div>
           </div>
         ),
@@ -601,30 +686,54 @@ export const DisplaysPage: React.FC = () => {
     executeGeneratePairingCode(display);
   };
 
-  // Unpair digital display handler with confirmation popup
-  const handleUnpairDisplay = (display: DigitalDisplay) => {
+  // Unpair digital display handler with confirmed online handshake
+  const handleUnpairDisplay = (display: DisplayView) => {
+    if (display.connectivity !== 'online') {
+      setConfirmModal({
+        isOpen: true,
+        title: 'Digital Display Must Be Online',
+        isAlertOnly: true,
+        variant: 'warning',
+        confirmLabel: 'Understood',
+        message: (
+          <div className="space-y-2">
+            <p>
+              Digital display <strong className="font-semibold text-slate-900">{display.name}</strong> is currently offline and cannot be unpaired right now.
+            </p>
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-800 space-y-1">
+              <p className="font-semibold">Why Online Status Is Required:</p>
+              <p>• The digital display must receive and confirm the unpair instruction before Aura DIMS revokes it in the cloud.</p>
+              <p>• Please power on the digital display and connect it to the internet, then retry unpairing.</p>
+            </div>
+          </div>
+        ),
+        onConfirm: () => setConfirmModal((prev) => ({ ...prev, isOpen: false })),
+      });
+      return;
+    }
+
     setConfirmModal({
       isOpen: true,
       title: 'Unpair Digital Display',
       variant: 'danger',
-      confirmLabel: 'Unpair Digital Display',
+      confirmLabel: 'Send Unpair & Wait for Confirmation',
       message: (
         <div className="space-y-2">
           <p>
             Are you sure you want to unpair <strong className="font-semibold text-slate-900">{display.name}</strong> from Aura DIMS?
           </p>
           <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-[11px] text-rose-700 space-y-1">
-            <p className="font-semibold">Consequences of Unpairing:</p>
-            <p>• Digital display credentials will be revoked immediately.</p>
-            <p>• The unit returns to pending enrollment status.</p>
-            <p>• You can generate a new pairing code to re-pair it at any time.</p>
+            <p className="font-semibold">Confirmed Unpair Sequence:</p>
+            <p>• Aura DIMS sends the unpair instruction to the online digital display first.</p>
+            <p>• Cloud unpair runs only after the digital display confirms receipt.</p>
+            <p>• The digital display stops playback, clears credentials, and switches to AP onboarding mode (QR code).</p>
           </div>
         </div>
       ),
       onConfirm: async () => {
         try {
           setConfirmModal((prev) => ({ ...prev, isLoading: true }));
-          await api.resetEnrollment({ displayId: display.id });
+          await executeConfirmedOnlineUnpair(display);
           setConfirmModal((prev) => ({ ...prev, isOpen: false, isLoading: false }));
         } catch (err: any) {
           setConfirmModal({

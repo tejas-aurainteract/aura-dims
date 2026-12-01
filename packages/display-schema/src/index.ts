@@ -2807,7 +2807,8 @@ export type DeviceOperationType =
   | 'RUN_DIAGNOSTICS'
   | 'EXEC_COMMAND'
   | 'SCAN_WIFI'
-  | 'CONNECT_WIFI';
+  | 'CONNECT_WIFI'
+  | 'UNPAIR';
 
 export interface WifiScannedNetwork {
   ssid: string;

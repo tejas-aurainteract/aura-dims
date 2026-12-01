@@ -636,7 +636,10 @@ export class CaptivePortalServer {
         if (this.enrollmentWorker) {
           this.enrollmentWorker.getStore().clear();
         }
-        this.logger.info('[CaptivePortal] Digital display credentials and pending enrollment cleared via unpair API.');
+        if (this.syncEngine) {
+          this.syncEngine.clearActivePlayback();
+        }
+        this.logger.info('[CaptivePortal] Digital display credentials, active playback, and pending enrollment cleared via unpair API.');
 
         if (this.onRefreshRenderer) {
           try {

@@ -827,6 +827,11 @@
           return;
         }
 
+        if (!status.enrolled && currentPackage?.state !== 'unprovisioned') {
+          init();
+          return;
+        }
+
         if (!status.enrolled && currentPackage?.state === 'unprovisioned') {
           const prevKey = JSON.stringify({
             ap: currentPackage.apMode || null,

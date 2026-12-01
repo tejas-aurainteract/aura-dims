@@ -80,6 +80,7 @@ export class OperationsAgent {
   private readonly hardwareAdapter: HardwareAdapter;
   private readonly wifiManager: WifiManager;
   private readonly onRefreshRenderer: () => number;
+  private readonly onUnpairRequested?: (reason: string) => Promise<void>;
   private readonly ledgerPath: string;
   private inFlight = false;
   private consecutiveFailures = 0;
@@ -144,14 +145,17 @@ export class OperationsAgent {
     hardwareAdapter: HardwareAdapter;
     wifiManager?: WifiManager;
     onRefreshRenderer: () => number;
+    onUnpairRequested?: (reason: string) => Promise<void>;
   }) {
     this.config = params.config;
     this.logger = params.logger;
     this.identity = params.identity;
     this.syncEngine = params.syncEngine;
     this.hardwareAdapter = params.hardwareAdapter;
-    this.wifiManager = params.wifiManager || new WifiManager(this.logger);
+    this.wifiManager =
+      params.wifiManager || new WifiManager(this.logger, { credentialsDir: params.config.credentialsDir });
     this.onRefreshRenderer = params.onRefreshRenderer;
+    this.onUnpairRequested = params.onUnpairRequested;
     this.ledgerPath = path.join(this.config.dataDir, 'operations-ledger.json');
   }
 
@@ -958,6 +962,35 @@ export class OperationsAgent {
               errorCode: 'WIFI_CONNECT_FAILED',
               errorMessage: err?.message || `Failed to connect digital display to Wi-Fi "${ssid}".`,
             });
+          }
+          return;
+        }
+
+        case 'UNPAIR': {
+          this.logger.warn(
+            `[OperationsAgent] Received remote UNPAIR instruction for digital display "${displayId}". Sending confirmation ACK before local unpair...`
+          );
+
+          // Step 1: Confirm receipt to Aura DIMS Cloud BEFORE clearing credentials or activating AP mode.
+          // Cloud finalizes unpair and revokes device tokens only upon receiving this 'succeeded' confirmation.
+          await this.reportAndRecord(displayId, op, claimLeaseId, {
+            state: 'succeeded',
+            resultSummary:
+              'Digital display confirmed UNPAIR command. Clearing credentials, stopping playback, and activating AP onboarding mode.',
+          });
+
+          // Step 2: Run local unpair cleanup slightly asynchronously so the report call unwinds cleanly.
+          if (this.onUnpairRequested) {
+            setTimeout(() => {
+              this.onUnpairRequested?.(`Remote UNPAIR operation ${op.id} confirmed`).catch(
+                (err: any) => {
+                  this.logger.error(
+                    '[OperationsAgent] Local unpair cleanup error:',
+                    err?.message || err
+                  );
+                }
+              );
+            }, 400);
           }
           return;
         }

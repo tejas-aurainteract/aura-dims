@@ -50,6 +50,7 @@ export class DeviceIdentity implements TokenProvider {
   private cachedIdToken: string | null = null;
   private tokenExpiresAtMs = 0;
   private revokedReason: string | null = null;
+  private revocationHandler: ((reason: string) => void) | null = null;
 
   constructor(config: PlayerConfig, logger: Logger, transport?: PlayerTransport) {
     this.config = config;
@@ -110,12 +111,24 @@ export class DeviceIdentity implements TokenProvider {
     return this.revokedReason;
   }
 
+  public setRevocationHandler(handler: (reason: string) => void): void {
+    this.revocationHandler = handler;
+  }
+
   public markRevoked(reason: string): void {
+    const alreadyRevoked = this.revokedReason !== null;
     this.revokedReason = reason;
     this.currentUser = null;
     this.cachedIdToken = null;
     this.tokenExpiresAtMs = 0;
     this.logger.error(`Digital display credentials marked revoked: ${reason}`);
+    if (!alreadyRevoked && this.revocationHandler) {
+      try {
+        this.revocationHandler(reason);
+      } catch (err: any) {
+        this.logger.warn('Error executing revocation handler:', err?.message || err);
+      }
+    }
   }
 
   public getCredentials(): DeviceCredentials | null {

@@ -291,6 +291,7 @@ export class HardwareAdapter {
         'EXEC_COMMAND',
         'SCAN_WIFI',
         'CONNECT_WIFI',
+        'UNPAIR',
       ],
     };
 

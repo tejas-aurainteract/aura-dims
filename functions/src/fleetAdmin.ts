@@ -526,9 +526,15 @@ export const setDisplayLifecycle = onCall<SetDisplayLifecycleRequest, Promise<Di
   return displayResponse(displayId);
 });
 
-export const resetEnrollment = onCall<ResetEnrollmentRequest, Promise<DisplayMutationResponse>>(opts, async (request) => {
-  const caller = await assertAdminCaller(request.auth);
-  const displayId = requireId(request.data?.displayId, 'Display ID');
+/**
+ * Atomically revokes device credentials on the cloud and transitions the digital display
+ * back to `pending_enrollment`. Used by both `resetEnrollment` and confirmed `UNPAIR` operations.
+ */
+export async function finalizeDisplayUnpair(
+  displayId: string,
+  actorId: string,
+  auditMetadata: Record<string, unknown> = {}
+): Promise<void> {
   const ref = db.collection(COL.displays).doc(displayId);
   const secretRef = db.collection(COL.secrets).doc(displayId);
   let oldDeviceUid: string | null = null;
@@ -565,7 +571,7 @@ export const resetEnrollment = onCall<ResetEnrollmentRequest, Promise<DisplayMut
     tx.create(
       db.collection('auditEvents').doc(),
       buildAuditRecord({
-        actorId: caller.uid,
+        actorId,
         action: 'display.reset_enrollment',
         targetId: displayId,
         targetType: 'display',
@@ -577,11 +583,18 @@ export const resetEnrollment = onCall<ResetEnrollmentRequest, Promise<DisplayMut
           hadDeviceIdentity: !!oldDeviceUid,
         },
         newState: { lifecycle: 'pending_enrollment' },
+        metadata: auditMetadata,
       })
     );
   });
 
   await invalidateDeviceIdentity(oldDeviceUid);
+}
+
+export const resetEnrollment = onCall<ResetEnrollmentRequest, Promise<DisplayMutationResponse>>(opts, async (request) => {
+  const caller = await assertAdminCaller(request.auth);
+  const displayId = requireId(request.data?.displayId, 'Display ID');
+  await finalizeDisplayUnpair(displayId, caller.uid, { mode: 'direct_reset_enrollment' });
   return displayResponse(displayId);
 });
 
