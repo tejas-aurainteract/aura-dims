@@ -292,6 +292,128 @@ describe('Digital Display Wi-Fi Management & AP Onboarding', () => {
     expect(result[2]!.security).toBe('open');
     expect(result[2]!.inUse).toBe(false);
   });
+
+  it('WifiManager resolves Netplan profile names (netplan-wlan0-AuraInteract200_4G) by real 802-11-wireless.ssid and connects instead of entering AP mode', async () => {
+    const credsDir = path.join(TMP_LOGS, 'creds-netplan');
+    const nmcliCalls: string[][] = [];
+    let internetOnline = false;
+
+    const wifi = new WifiManager(logger, {
+      credentialsDir: credsDir,
+      isLinuxOverride: true,
+      internetCheckTimeoutMs: 2000,
+      internetCheckOverride: async () => internetOnline,
+      execOverride: async (cmd: string) => {
+        if (cmd.includes('ip -br addr')) return '';
+        return '';
+      },
+      execFileOverride: async (_file: string, args: string[]) => {
+        nmcliCalls.push(args);
+        const joined = args.join(' ');
+        if (joined === '-t -f UUID,NAME,TYPE,AUTOCONNECT-PRIORITY connection show') {
+          return [
+            'uuid-ap-1:Aura-AP:802-11-wireless:0',
+            'uuid-eth-1:netplan-eth0:802-3-ethernet:0',
+            'uuid-np-1:netplan-wlan0-AuraInteract200_4G:802-11-wireless:0',
+          ].join('\n');
+        }
+        if (joined === '-g 802-11-wireless.ssid,802-11-wireless.mode connection show uuid-np-1') {
+          return 'AuraInteract200_4G\ninfrastructure';
+        }
+        if (joined === '-t -f IN-USE,SSID,BSSID,SIGNAL,SECURITY,CHAN dev wifi list --rescan yes') {
+          return ' :AuraInteract200_4G:20\\:0C\\:86\\:8A\\:BB\\:B1:72:WPA2:1';
+        }
+        if (joined === '-t -f active,ssid dev wifi') {
+          return internetOnline ? 'yes:AuraInteract200_4G' : '';
+        }
+        if (joined === 'connection up uuid uuid-np-1') {
+          internetOnline = true;
+          return 'Connection successfully activated';
+        }
+        if (joined === '-s -g 802-11-wireless-security.psk connection show uuid uuid-np-1') {
+          return 'aura-secret-psk';
+        }
+        return '';
+      },
+    });
+
+    // 1. Saved profiles should resolve to the real SSID, NOT "netplan-wlan0-AuraInteract200_4G"
+    const saved = await wifi.getSavedWifiProfiles();
+    expect(saved).toEqual(['AuraInteract200_4G']);
+
+    // 2. Scan should mark AuraInteract200_4G as isSaved: true
+    const scanned = await wifi.scanNetworks();
+    expect(scanned[0]!.ssid).toBe('AuraInteract200_4G');
+    expect(scanned[0]!.isSaved).toBe(true);
+
+    // 3. Startup evaluation should match & connect by UUID instead of activating AP mode
+    const evalRes = await wifi.evaluateStartupConnectivity();
+    expect(evalRes.action).toBe('connected_to_profile');
+    expect(evalRes.ssid).toBe('AuraInteract200_4G');
+    expect(wifi.isApModeActive()).toBe(false);
+    expect(nmcliCalls.some((a) => a.join(' ') === 'connection up uuid uuid-np-1')).toBe(true);
+
+    // 4. Connected profile should be backed up to permanent /data storage
+    const persisted = wifi.loadPersistedProfiles();
+    expect(persisted).toHaveLength(1);
+    expect(persisted[0]!.ssid).toBe('AuraInteract200_4G');
+    expect(persisted[0]!.password).toBe('aura-secret-psk');
+  });
+
+  it('WifiManager restores persisted Wi-Fi profiles from /data into NetworkManager after an overlayroot reboot', async () => {
+    const credsDir = path.join(TMP_LOGS, 'creds-overlay');
+    const addedConnections: string[][] = [];
+    const nmConnections: Array<{ uuid: string; name: string; ssid: string; priority: number }> = [];
+
+    // Simulate a profile persisted before reboot into /data/app/aura-dims/credentials/wifi-profiles.json
+    const preRebootWifi = new WifiManager(logger, {
+      credentialsDir: credsDir,
+      isLinuxOverride: false,
+    });
+    preRebootWifi.savePersistedProfile('Office-5G', 'SuperSecret99', 100);
+
+    // After reboot under overlayroot, NetworkManager has 0 saved Wi-Fi profiles
+    const postRebootWifi = new WifiManager(logger, {
+      credentialsDir: credsDir,
+      isLinuxOverride: true,
+      execFileOverride: async (_file: string, args: string[]) => {
+        const joined = args.join(' ');
+        if (joined === '-t -f UUID,NAME,TYPE,AUTOCONNECT-PRIORITY connection show') {
+          return nmConnections
+            .map((c) => `${c.uuid}:${c.name}:802-11-wireless:${c.priority}`)
+            .join('\n');
+        }
+        if (args[0] === '-g' && args[2] === 'connection' && args[3] === 'show') {
+          const found = nmConnections.find((c) => c.uuid === args[4]);
+          return found ? `${found.ssid}\ninfrastructure` : '';
+        }
+        if (args[0] === 'connection' && args[1] === 'add') {
+          addedConnections.push(args);
+          const ssidIdx = args.indexOf('ssid');
+          const ssid = ssidIdx >= 0 ? args[ssidIdx + 1]! : 'unknown';
+          nmConnections.push({
+            uuid: `restored-uuid-${nmConnections.length + 1}`,
+            name: ssid,
+            ssid,
+            priority: 100,
+          });
+          return 'Connection successfully added';
+        }
+        return '';
+      },
+    });
+
+    const restoredCount = await postRebootWifi.restorePersistedProfiles();
+    expect(restoredCount).toBe(1);
+    expect(addedConnections).toHaveLength(1);
+    expect(addedConnections[0]).toContain('Office-5G');
+    expect(addedConnections[0]).toContain('SuperSecret99');
+    expect(await postRebootWifi.getSavedWifiProfiles()).toEqual(['Office-5G']);
+
+    // Second call should be idempotent (already restored)
+    const secondRestore = await postRebootWifi.restorePersistedProfiles();
+    expect(secondRestore).toBe(0);
+  });
 });
 
 function makeRequest(

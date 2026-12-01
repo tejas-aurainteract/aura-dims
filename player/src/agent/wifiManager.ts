@@ -17,8 +17,28 @@ import * as child_process from 'node:child_process';
 import * as os from 'node:os';
 import * as http from 'node:http';
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import type { Logger } from './logger.js';
 import type { WifiScannedNetwork, WifiStatus } from '@aura-dims/display-schema';
+
+export interface SavedNmWifiProfile {
+  name: string;
+  uuid: string;
+  ssid: string;
+  priority: number;
+}
+
+export interface PersistedWifiProfile {
+  ssid: string;
+  password?: string;
+  priority: number;
+  updatedAt: string;
+}
+
+interface PersistedWifiProfilesFile {
+  schemaVersion: 1;
+  profiles: PersistedWifiProfile[];
+}
 
 export interface WifiManagerConfig {
   wifiInterface?: string;
@@ -26,6 +46,13 @@ export interface WifiManagerConfig {
   apPassword?: string;
   internetCheckTimeoutMs?: number;
   gracePeriodBeforeApMs?: number;
+  /** Persistent directory (e.g. /data/app/aura-dims/credentials) for storing Wi-Fi profiles across overlayroot reboots. */
+  credentialsDir?: string;
+  /** Internal test overrides. */
+  isLinuxOverride?: boolean;
+  execOverride?: (cmd: string) => Promise<string>;
+  execFileOverride?: (file: string, args: string[]) => Promise<string>;
+  internetCheckOverride?: () => Promise<boolean>;
 }
 
 export class WifiManager {
@@ -34,6 +61,10 @@ export class WifiManager {
   private readonly apSsid: string;
   private readonly apPassword: string;
   private readonly internetCheckTimeoutMs: number;
+  private readonly persistedProfilesPath: string | null;
+  private readonly execOverride?: (cmd: string) => Promise<string>;
+  private readonly execFileOverride?: (file: string, args: string[]) => Promise<string>;
+  private readonly internetCheckOverride?: () => Promise<boolean>;
   private apActive = false;
   private isLinux: boolean;
   private currentConnectedSsid: string | null = null;
@@ -47,11 +78,17 @@ export class WifiManager {
 
   constructor(logger: Logger, config?: WifiManagerConfig) {
     this.logger = logger;
-    this.isLinux = os.platform() === 'linux';
+    this.isLinux = config?.isLinuxOverride ?? os.platform() === 'linux';
     this.wifiInterface = config?.wifiInterface || 'wlan0';
     this.apSsid = this.computeApSsid(config?.apSsid);
     this.apPassword = config?.apPassword || 'aura12345678';
     this.internetCheckTimeoutMs = config?.internetCheckTimeoutMs || 30_000;
+    this.persistedProfilesPath = config?.credentialsDir
+      ? path.join(config.credentialsDir, 'wifi-profiles.json')
+      : null;
+    this.execOverride = config?.execOverride;
+    this.execFileOverride = config?.execFileOverride;
+    this.internetCheckOverride = config?.internetCheckOverride;
   }
 
   /**
@@ -93,30 +130,245 @@ export class WifiManager {
   }
 
   /**
-   * Returns a list of all saved Wi-Fi connection profile SSIDs stored in NetworkManager.
+   * Loads persisted Wi-Fi profiles from permanent storage (e.g. /data/app/aura-dims/credentials/wifi-profiles.json)
+   * so client Wi-Fi credentials survive overlayroot (read-only root filesystem) reboots.
    */
-  public async getSavedWifiProfiles(): Promise<string[]> {
-    if (!this.isLinux) {
-      return ['Aura-Office-5G'];
+  public loadPersistedProfiles(): PersistedWifiProfile[] {
+    if (!this.persistedProfilesPath || !fs.existsSync(this.persistedProfilesPath)) {
+      return [];
     }
     try {
-      const stdout = await this.execCommand(`sudo nmcli -t -f NAME,TYPE connection show`);
-      const lines = stdout.split('\n');
-      const profiles: string[] = [];
-      for (const line of lines) {
-        const parts = this.parseNmcliLine(line);
-        const name = parts[0]?.trim();
-        const type = parts[1]?.trim();
-        if (
-          (type?.includes('wireless') || type?.includes('wifi')) &&
-          name &&
-          name !== 'Aura-AP' &&
-          name !== this.apSsid
-        ) {
-          profiles.push(name);
+      const raw = fs.readFileSync(this.persistedProfilesPath, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<PersistedWifiProfilesFile>;
+      if (!parsed || !Array.isArray(parsed.profiles)) {
+        return [];
+      }
+      return parsed.profiles
+        .filter((p): p is PersistedWifiProfile => !!p && typeof p.ssid === 'string' && p.ssid.trim().length > 0)
+        .map((p) => ({
+          ssid: p.ssid.trim(),
+          ...(typeof p.password === 'string' && p.password.length > 0 ? { password: p.password } : {}),
+          priority: typeof p.priority === 'number' && Number.isFinite(p.priority) ? p.priority : 100,
+          updatedAt: typeof p.updatedAt === 'string' ? p.updatedAt : new Date().toISOString(),
+        }))
+        .sort((a, b) => b.priority - a.priority || b.updatedAt.localeCompare(a.updatedAt));
+    } catch (err: any) {
+      this.logger.warn('[WifiManager] Failed to read persisted Wi-Fi profiles:', err?.message || err);
+      return [];
+    }
+  }
+
+  /**
+   * Atomically writes and fsyncs a Wi-Fi profile into permanent /data storage.
+   */
+  public savePersistedProfile(ssid: string, password: string | undefined, priority = 100): void {
+    if (!this.persistedProfilesPath) return;
+    const cleanSsid = ssid.trim();
+    if (!cleanSsid || cleanSsid === 'Aura-AP' || cleanSsid === this.apSsid) return;
+
+    try {
+      const dir = path.dirname(this.persistedProfilesPath);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      }
+
+      const existing = this.loadPersistedProfiles();
+      const prev = existing.find((p) => p.ssid === cleanSsid);
+      const effectivePassword =
+        typeof password === 'string' && password.length > 0 ? password : prev?.password;
+
+      const updated: PersistedWifiProfile[] = [
+        {
+          ssid: cleanSsid,
+          ...(effectivePassword ? { password: effectivePassword } : {}),
+          priority,
+          updatedAt: new Date().toISOString(),
+        },
+        ...existing.filter((p) => p.ssid !== cleanSsid),
+      ].slice(0, 20);
+
+      const payload: PersistedWifiProfilesFile = {
+        schemaVersion: 1,
+        profiles: updated,
+      };
+      const tmpPath = `${this.persistedProfilesPath}.tmp`;
+      const fd = fs.openSync(tmpPath, 'w', 0o600);
+      try {
+        fs.writeFileSync(fd, JSON.stringify(payload, null, 2), 'utf8');
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      fs.renameSync(tmpPath, this.persistedProfilesPath);
+      if (this.isLinux && !this.execOverride && !this.execFileOverride) {
+        try {
+          child_process.execFileSync('sync', [], { timeout: 2000 });
+        } catch {
+          // Best-effort kernel flush
         }
       }
-      return Array.from(new Set(profiles));
+      this.logger.info(
+        `[WifiManager] Persisted Wi-Fi profile "${cleanSsid}" (priority ${priority}) to permanent storage.`
+      );
+    } catch (err: any) {
+      this.logger.warn(
+        `[WifiManager] Could not persist Wi-Fi profile "${cleanSsid}" to permanent storage:`,
+        err?.message || err
+      );
+    }
+  }
+
+  public clearPersistedProfiles(): void {
+    if (!this.persistedProfilesPath) return;
+    try {
+      if (fs.existsSync(this.persistedProfilesPath)) {
+        fs.unlinkSync(this.persistedProfilesPath);
+        this.logger.info('[WifiManager] Cleared persisted Wi-Fi profiles from permanent storage.');
+      }
+    } catch (err: any) {
+      this.logger.warn('[WifiManager] Could not clear persisted Wi-Fi profiles:', err?.message || err);
+    }
+  }
+
+  /**
+   * Restores any persisted Wi-Fi profiles from permanent /data storage into NetworkManager
+   * if they were wiped by overlayroot (read-only root filesystem) on reboot.
+   */
+  public async restorePersistedProfiles(): Promise<number> {
+    if (!this.isLinux) return 0;
+    const persisted = this.loadPersistedProfiles();
+    if (persisted.length === 0) return 0;
+
+    const existingEntries = await this.getSavedWifiProfileEntries();
+    const existingSsids = new Set(existingEntries.map((e) => e.ssid));
+
+    let restored = 0;
+    for (const prof of persisted) {
+      if (existingSsids.has(prof.ssid)) {
+        continue;
+      }
+      try {
+        const addArgs = [
+          'connection',
+          'add',
+          'type',
+          'wifi',
+          'ifname',
+          this.wifiInterface,
+          'con-name',
+          prof.ssid,
+          'ssid',
+          prof.ssid,
+          'connection.autoconnect',
+          'yes',
+          'connection.autoconnect-priority',
+          String(prof.priority),
+        ];
+        if (prof.password) {
+          addArgs.push('wifi-sec.key-mgmt', 'wpa-psk', 'wifi-sec.psk', prof.password);
+        }
+        await this.execNmcli(addArgs);
+        existingSsids.add(prof.ssid);
+        restored += 1;
+        this.logger.info(
+          `[WifiManager] Restored persisted Wi-Fi profile "${prof.ssid}" (priority ${prof.priority}) into NetworkManager.`
+        );
+      } catch (err: any) {
+        this.logger.warn(
+          `[WifiManager] Could not restore persisted Wi-Fi profile "${prof.ssid}":`,
+          err?.message || err
+        );
+      }
+    }
+
+    return restored;
+  }
+
+  /**
+   * Queries NetworkManager for all saved client Wi-Fi connection profiles and resolves
+   * each profile's actual broadcast SSID (`802-11-wireless.ssid`), handling Netplan
+   * profile names such as `netplan-wlan0-<SSID>` cleanly.
+   */
+  public async getSavedWifiProfileEntries(): Promise<SavedNmWifiProfile[]> {
+    if (!this.isLinux) {
+      return [
+        {
+          name: 'Aura-Office-5G',
+          uuid: 'mock-uuid-aura-office-5g',
+          ssid: 'Aura-Office-5G',
+          priority: 100,
+        },
+      ];
+    }
+
+    try {
+      const stdout = await this.execNmcli([
+        '-t',
+        '-f',
+        'UUID,NAME,TYPE,AUTOCONNECT-PRIORITY',
+        'connection',
+        'show',
+      ]);
+      const lines = stdout.split('\n');
+      const entries: SavedNmWifiProfile[] = [];
+
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const parts = this.parseNmcliLine(line);
+        const uuid = parts[0]?.trim() || '';
+        const name = parts[1]?.trim() || '';
+        const type = parts[2]?.trim() || '';
+        const priorityRaw = parseInt(parts[3]?.trim() || '0', 10);
+        const priority = Number.isFinite(priorityRaw) ? priorityRaw : 0;
+
+        if (
+          !(type.includes('wireless') || type.includes('wifi')) ||
+          !uuid ||
+          !name ||
+          name === 'Aura-AP' ||
+          name === 'Aura-Setup-AP' ||
+          name === this.apSsid
+        ) {
+          continue;
+        }
+
+        // Resolve the real Wi-Fi SSID & mode (critical for Netplan profiles like "netplan-wlan0-MyWifi")
+        let ssid = '';
+        let mode = '';
+        try {
+          const detailOut = await this.execNmcli([
+            '-g',
+            '802-11-wireless.ssid,802-11-wireless.mode',
+            'connection',
+            'show',
+            uuid,
+          ]);
+          const detailLines = detailOut.split('\n');
+          ssid = (detailLines[0] || '').trim();
+          mode = (detailLines[1] || '').trim().toLowerCase();
+        } catch {
+          // Fallback to connection name if detailed inspection fails
+          ssid = name;
+        }
+
+        if (mode === 'ap') {
+          continue;
+        }
+        const resolvedSsid = ssid || name;
+        if (!resolvedSsid || resolvedSsid === this.apSsid || resolvedSsid === 'Aura-AP') {
+          continue;
+        }
+
+        entries.push({
+          name,
+          uuid,
+          ssid: resolvedSsid,
+          priority,
+        });
+      }
+
+      entries.sort((a, b) => b.priority - a.priority);
+      return entries;
     } catch (err: any) {
       this.logger.warn('[WifiManager] Could not query saved connection profiles:', err?.message || err);
       return [];
@@ -124,19 +376,45 @@ export class WifiManager {
   }
 
   /**
-   * Deletes all saved Wi-Fi profiles from NetworkManager.
+   * Returns a deduplicated list of all saved Wi-Fi SSIDs (resolved from actual 802-11-wireless.ssid
+   * plus any profiles persisted in permanent /data storage), ordered by priority descending.
+   */
+  public async getSavedWifiProfiles(): Promise<string[]> {
+    if (!this.isLinux) {
+      const persisted = this.loadPersistedProfiles().map((p) => p.ssid);
+      return Array.from(new Set(['Aura-Office-5G', ...persisted]));
+    }
+    const entries = await this.getSavedWifiProfileEntries();
+    const persisted = this.loadPersistedProfiles();
+    const orderedSsids: string[] = [];
+    for (const entry of entries) {
+      if (!orderedSsids.includes(entry.ssid)) {
+        orderedSsids.push(entry.ssid);
+      }
+    }
+    for (const prof of persisted) {
+      if (!orderedSsids.includes(prof.ssid)) {
+        orderedSsids.push(prof.ssid);
+      }
+    }
+    return orderedSsids;
+  }
+
+  /**
+   * Deletes all saved client Wi-Fi profiles from NetworkManager and permanent /data storage.
    */
   public async deleteSavedWifiProfiles(): Promise<number> {
     this.logger.info('[WifiManager] Deleting all saved Wi-Fi connection profiles...');
+    this.clearPersistedProfiles();
     if (!this.isLinux) {
       this.logger.info('[WifiManager] Dev/Mock: Simulated deletion of saved profiles.');
       return 1;
     }
     try {
-      const profiles = await this.getSavedWifiProfiles();
+      const entries = await this.getSavedWifiProfileEntries();
       let deleted = 0;
-      for (const prof of profiles) {
-        await this.execCommand(`sudo nmcli connection delete "${prof}"`).catch(() => {});
+      for (const entry of entries) {
+        await this.execNmcli(['connection', 'delete', 'uuid', entry.uuid]).catch(() => {});
         deleted++;
       }
       this.logger.info(`[WifiManager] Successfully deleted ${deleted} saved Wi-Fi profiles.`);
@@ -183,9 +461,16 @@ export class WifiManager {
     try {
       this.logger.info('[WifiManager] Initiating nmcli Wi-Fi scan on digital display...');
       // Execute rescan and output fields: IN-USE,SSID,BSSID,SIGNAL,SECURITY,CHAN
-      const stdout = await this.execCommand(
-        `sudo nmcli -t -f IN-USE,SSID,BSSID,SIGNAL,SECURITY,CHAN dev wifi list --rescan yes`
-      );
+      const stdout = await this.execNmcli([
+        '-t',
+        '-f',
+        'IN-USE,SSID,BSSID,SIGNAL,SECURITY,CHAN',
+        'dev',
+        'wifi',
+        'list',
+        '--rescan',
+        'yes',
+      ]);
 
       const lines = stdout.split('\n');
       const networkMap = new Map<string, WifiScannedNetwork>();
@@ -271,6 +556,7 @@ export class WifiManager {
     if (!this.isLinux) {
       this.logger.info(`[WifiManager] Dev/Mock: Simulated connection to Wi-Fi "${targetSsid}".`);
       this.currentConnectedSsid = targetSsid;
+      this.savePersistedProfile(targetSsid, password, Math.max(priority, 100));
       if (this.apActive) {
         await this.stopApMode();
       }
@@ -283,45 +569,87 @@ export class WifiManager {
 
     try {
       const targetPriority = Math.max(priority, 100);
+      const persistedMatch = this.loadPersistedProfiles().find((p) => p.ssid === targetSsid);
+      const effectivePassword =
+        typeof password === 'string' && password.length > 0
+          ? password
+          : !overridePassword
+            ? persistedMatch?.password
+            : undefined;
 
-      // 1. Check if a profile for targetSsid already exists
-      const existingConnName = await this.findConnectionProfile(targetSsid);
+      // 1. Check if a NetworkManager profile for targetSsid already exists (matches actual 802-11-wireless.ssid)
+      const existingEntry = await this.findConnectionEntry(targetSsid);
 
-      if (existingConnName) {
+      if (existingEntry) {
         this.logger.info(
-          `[WifiManager] Stored profile exists for "${targetSsid}". Configuring priority ${targetPriority}...`
+          `[WifiManager] Stored profile "${existingEntry.name}" exists for SSID "${targetSsid}". Configuring priority ${targetPriority}...`
         );
         if (overridePassword && password) {
           this.logger.info(`[WifiManager] Overriding stored password for "${targetSsid}"...`);
-          await this.execCommand(
-            `sudo nmcli connection modify "${existingConnName}" 802-11-wireless-security.psk "${password}"`
-          );
+          await this.execNmcli([
+            'connection',
+            'modify',
+            'uuid',
+            existingEntry.uuid,
+            '802-11-wireless-security.psk',
+            password,
+          ]);
         } else if (!overridePassword && password) {
           // If password was provided without explicit override flag, update non-empty password
-          await this.execCommand(
-            `sudo nmcli connection modify "${existingConnName}" 802-11-wireless-security.psk "${password}"`
-          ).catch(() => {});
+          await this.execNmcli([
+            'connection',
+            'modify',
+            'uuid',
+            existingEntry.uuid,
+            '802-11-wireless-security.psk',
+            password,
+          ]).catch(() => {});
         }
 
-        // Set highest autoconnect priority
-        await this.execCommand(
-          `sudo nmcli connection modify "${existingConnName}" connection.autoconnect yes connection.autoconnect-priority ${targetPriority}`
-        );
+        // Set highest autoconnect priority (best-effort in case a Netplan profile restricts modify)
+        await this.execNmcli([
+          'connection',
+          'modify',
+          'uuid',
+          existingEntry.uuid,
+          'connection.autoconnect',
+          'yes',
+          'connection.autoconnect-priority',
+          String(targetPriority),
+        ]).catch((modErr: any) => {
+          this.logger.warn(
+            `[WifiManager] Could not update priority on profile "${existingEntry.name}":`,
+            modErr?.message || modErr
+          );
+        });
 
-        // Bring connection up
-        await this.execCommand(`sudo nmcli connection up "${existingConnName}"`);
+        // Bring connection up by UUID (handles Netplan profile names like netplan-wlan0-<SSID>)
+        await this.execNmcli(['connection', 'up', 'uuid', existingEntry.uuid]);
       } else {
         this.logger.info(
           `[WifiManager] Creating new connection profile for "${targetSsid}" with priority ${targetPriority}...`
         );
-        const passArg = password ? `password "${password}"` : '';
-        await this.execCommand(
-          `sudo nmcli dev wifi connect "${targetSsid}" ${passArg} ifname "${this.wifiInterface}"`
-        );
-        // Set autoconnect priority to highest
-        await this.execCommand(
-          `sudo nmcli connection modify "${targetSsid}" connection.autoconnect yes connection.autoconnect-priority ${targetPriority}`
-        );
+        const connectArgs = ['dev', 'wifi', 'connect', targetSsid];
+        if (effectivePassword) {
+          connectArgs.push('password', effectivePassword);
+        }
+        connectArgs.push('ifname', this.wifiInterface);
+        await this.execNmcli(connectArgs);
+
+        // Set autoconnect priority to highest on the newly created profile
+        const createdEntry = await this.findConnectionEntry(targetSsid);
+        if (createdEntry) {
+          await this.execNmcli([
+            'connection',
+            'modify',
+            'uuid',
+            createdEntry.uuid,
+            'connection.autoconnect',
+            'yes',
+            'connection.autoconnect-priority',
+            String(targetPriority),
+          ]).catch(() => {});
+        }
       }
 
       // 2. 30-Second Connectivity Verification
@@ -341,6 +669,17 @@ export class WifiManager {
       }
 
       this.currentConnectedSsid = targetSsid;
+
+      // Persist verified Wi-Fi profile to permanent /data storage so it survives overlayroot reboots
+      let pskToPersist = effectivePassword;
+      if (!pskToPersist) {
+        const activeEntry = await this.findConnectionEntry(targetSsid);
+        if (activeEntry) {
+          pskToPersist = (await this.readProfilePsk(activeEntry.uuid)) || undefined;
+        }
+      }
+      this.savePersistedProfile(targetSsid, pskToPersist, targetPriority);
+
       this.logger.info(
         `[WifiManager] Successfully connected to "${targetSsid}" with verified internet connectivity.`
       );
@@ -368,11 +707,13 @@ export class WifiManager {
   /**
    * Fast boot-time evaluation of digital display connectivity.
    * Logic:
+   * 0. Restore any persisted Wi-Fi profiles from /data into NetworkManager (overlayroot resilience).
    * 1. If wired Ethernet is active and online -> keep client mode, suppress AP.
-   * 2. If already online via Wi-Fi -> keep client mode.
+   * 2. If already online via Wi-Fi -> keep client mode (and ensure active profile is backed up in /data).
    * 3. If zero saved Wi-Fi profiles exist -> immediately activate AP mode.
    * 4. If saved profiles exist:
    *    - Perform fast scan of airwaves.
+   *    - Match by real Wi-Fi SSID (handles Netplan names like netplan-wlan0-<SSID>).
    *    - If NONE of the saved profiles exist in the airwaves -> instantly activate AP mode.
    *    - If saved profiles ARE found in the airwaves -> try connecting in order of priority.
    *      If all fail -> activate AP mode.
@@ -383,6 +724,11 @@ export class WifiManager {
     reason: string;
   }> {
     this.logger.info('[WifiManager] Evaluating boot-time network connectivity...');
+
+    // 0. Restore any persisted Wi-Fi profiles from /data into NetworkManager (survives overlayroot reboots)
+    await this.restorePersistedProfiles().catch((err: any) => {
+      this.logger.warn('[WifiManager] Error restoring persisted Wi-Fi profiles:', err?.message || err);
+    });
 
     // 1. Check Ethernet
     const ethOnline = await this.isEthernetOnline();
@@ -395,6 +741,12 @@ export class WifiManager {
     const wifiOnline = await this.checkInternetAccess();
     if (wifiOnline) {
       const activeSsid = await this.getActiveSsid();
+      if (activeSsid) {
+        // Ensure active boot Wi-Fi profile is backed up into permanent /data storage
+        const activeEntry = await this.findConnectionEntry(activeSsid);
+        const psk = activeEntry ? (await this.readProfilePsk(activeEntry.uuid)) || undefined : undefined;
+        this.savePersistedProfile(activeSsid, psk, Math.max(activeEntry?.priority || 100, 100));
+      }
       this.logger.info(`[WifiManager] Digital display already online via Wi-Fi (SSID: "${activeSsid || 'connected'}").`);
       return { action: 'online', ssid: activeSsid || undefined, reason: 'Already online' };
     }
@@ -449,20 +801,40 @@ export class WifiManager {
 
   /**
    * Checks whether the digital display has active internet connectivity.
+   * Probes connectivitycheck.gstatic.com first and falls back to 1.1.1.1 so a single-endpoint
+   * DNS or upstream blip does not falsely trigger AP mode.
    */
   public async checkInternetAccess(): Promise<boolean> {
-    return new Promise<boolean>((resolve) => {
-      const endpoints = ['http://connectivitycheck.gstatic.com/generate_204', 'http://1.1.1.1'];
-      const target = endpoints[0]!;
+    if (this.internetCheckOverride) {
+      return this.internetCheckOverride();
+    }
+    const endpoints = ['http://connectivitycheck.gstatic.com/generate_204', 'http://1.1.1.1'];
+    for (const target of endpoints) {
+      const ok = await this.probeHttpEndpoint(target, 4000);
+      if (ok) return true;
+    }
+    return false;
+  }
 
-      const req = http.get(target, { timeout: 4000 }, (res) => {
-        resolve(res.statusCode === 204 || (res.statusCode !== undefined && res.statusCode < 400));
+  private probeHttpEndpoint(url: string, timeoutMs: number): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const done = (value: boolean) => {
+        if (!settled) {
+          settled = true;
+          resolve(value);
+        }
+      };
+
+      const req = http.get(url, { timeout: timeoutMs }, (res) => {
+        res.resume();
+        done(res.statusCode === 204 || (res.statusCode !== undefined && res.statusCode < 400));
       });
 
-      req.on('error', () => resolve(false));
+      req.on('error', () => done(false));
       req.on('timeout', () => {
         req.destroy();
-        resolve(false);
+        done(false);
       });
     });
   }
@@ -639,11 +1011,11 @@ export class WifiManager {
   private async getActiveSsid(): Promise<string | null> {
     if (!this.isLinux) return this.currentConnectedSsid;
     try {
-      const stdout = await this.execCommand(
-        `sudo nmcli -t -f active,ssid dev wifi | grep '^yes'`
-      );
-      const match = stdout.split(':');
-      return match[1]?.trim() || null;
+      const stdout = await this.execNmcli(['-t', '-f', 'active,ssid', 'dev', 'wifi']);
+      const activeLine = stdout.split('\n').find((line) => line.startsWith('yes:'));
+      if (!activeLine) return null;
+      const parts = this.parseNmcliLine(activeLine);
+      return parts[1]?.trim() || null;
     } catch {
       return null;
     }
@@ -652,9 +1024,7 @@ export class WifiManager {
   private async getHighestAutoconnectPriority(): Promise<number> {
     if (!this.isLinux) return 100;
     try {
-      const stdout = await this.execCommand(
-        `sudo nmcli -t -f AUTOCONNECT-PRIORITY connection show`
-      );
+      const stdout = await this.execNmcli(['-t', '-f', 'AUTOCONNECT-PRIORITY', 'connection', 'show']);
       const priorities = stdout
         .split('\n')
         .map((p) => parseInt(p.trim(), 10))
@@ -665,18 +1035,39 @@ export class WifiManager {
     }
   }
 
-  private async findConnectionProfile(ssid: string): Promise<string | null> {
+  private async findConnectionEntry(ssid: string): Promise<SavedNmWifiProfile | null> {
     if (!this.isLinux) return null;
     try {
-      const stdout = await this.execCommand(`sudo nmcli -t -f NAME,TYPE connection show`);
-      const lines = stdout.split('\n');
-      for (const line of lines) {
-        const [name, type] = line.split(':');
-        if ((type?.includes('wireless') || type?.includes('wifi')) && name?.trim() === ssid) {
-          return name.trim();
-        }
-      }
+      const entries = await this.getSavedWifiProfileEntries();
+      // Prefer exact SSID match; entries are already sorted by priority descending
+      const exactMatches = entries.filter((e) => e.ssid === ssid);
+      if (exactMatches.length === 0) return null;
+      const nonNetplan = exactMatches.find((e) => !e.name.startsWith('netplan-'));
+      return nonNetplan || exactMatches[0] || null;
+    } catch {
       return null;
+    }
+  }
+
+  private async findConnectionProfile(ssid: string): Promise<string | null> {
+    const entry = await this.findConnectionEntry(ssid);
+    return entry ? entry.name : null;
+  }
+
+  private async readProfilePsk(uuid: string): Promise<string | null> {
+    if (!this.isLinux) return null;
+    try {
+      const psk = await this.execNmcli([
+        '-s',
+        '-g',
+        '802-11-wireless-security.psk',
+        'connection',
+        'show',
+        'uuid',
+        uuid,
+      ]);
+      const cleaned = psk.trim();
+      return cleaned && cleaned !== '--' ? cleaned : null;
     } catch {
       return null;
     }
@@ -686,7 +1077,12 @@ export class WifiManager {
     if (!previousSsid || !this.isLinux) return;
     this.logger.info(`[WifiManager] Re-activating previous connection profile "${previousSsid}"...`);
     try {
-      await this.execCommand(`sudo nmcli connection up "${previousSsid}"`);
+      const entry = await this.findConnectionEntry(previousSsid);
+      if (entry) {
+        await this.execNmcli(['connection', 'up', 'uuid', entry.uuid]);
+      } else {
+        await this.execNmcli(['connection', 'up', previousSsid]);
+      }
       this.logger.info(`[WifiManager] Successfully rolled back to "${previousSsid}".`);
     } catch (err: any) {
       this.logger.warn(`[WifiManager] Rollback to "${previousSsid}" failed:`, err?.message || err);
@@ -716,7 +1112,25 @@ export class WifiManager {
     return parts;
   }
 
+  private execNmcli(args: string[]): Promise<string> {
+    if (this.execFileOverride) {
+      return this.execFileOverride('nmcli', args);
+    }
+    return new Promise((resolve, reject) => {
+      child_process.execFile('sudo', ['nmcli', ...args], { timeout: 15_000 }, (error, stdout, stderr) => {
+        if (error) {
+          reject(new Error(stderr.trim() || error.message));
+        } else {
+          resolve(stdout.trim());
+        }
+      });
+    });
+  }
+
   private execCommand(cmd: string): Promise<string> {
+    if (this.execOverride) {
+      return this.execOverride(cmd);
+    }
     return new Promise((resolve, reject) => {
       child_process.exec(cmd, { timeout: 15_000 }, (error, stdout, stderr) => {
         if (error) {

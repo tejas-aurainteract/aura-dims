@@ -64,7 +64,7 @@ async function main() {
   const transport = new PlayerTransport(config);
   const identity = new DeviceIdentity(config, logger, transport);
   const hardwareAdapter = new HardwareAdapter(config, logger);
-  const wifiManager = new WifiManager(logger);
+  const wifiManager = new WifiManager(logger, { credentialsDir: config.credentialsDir });
   const pendingEnrollmentStore = new PendingEnrollmentStore(config.credentialsDir, logger);
   const syncEngine = new SyncEngine(config, logger, identity, hardwareAdapter);
   const server = new LocalServer(config, logger, identity, syncEngine);
